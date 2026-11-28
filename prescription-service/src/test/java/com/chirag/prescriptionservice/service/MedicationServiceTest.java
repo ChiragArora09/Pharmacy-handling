@@ -194,4 +194,25 @@ class MedicationServiceTest {
                 .isInstanceOf(ResourceNotFoundException.class)
                 .hasMessageContaining("999");
     }
+
+    @Test
+    void getByDrugKey_findsTheMedication() {
+        Medication dolo = Medication.builder().medicationId(14L).productCode("IN-MED-0014").name("Dolo 650")
+                .genericName("paracetamol").strength("650 mg").form("tablet").drugKey("paracetamol:650mg:tablet").build();
+        when(medicationRepository.findFirstByDrugKey("paracetamol:650mg:tablet")).thenReturn(Optional.of(dolo));
+
+        MedicationResponse response = service.getByDrugKey("  paracetamol:650mg:tablet ");
+
+        assertThat(response.name()).isEqualTo("Dolo 650");
+        assertThat(response.drugKey()).isEqualTo("paracetamol:650mg:tablet");
+    }
+
+    @Test
+    void getByDrugKey_forAnUnknownKey_isNotFound() {
+        when(medicationRepository.findFirstByDrugKey("nothing:1mg:tablet")).thenReturn(Optional.empty());
+
+        assertThatThrownBy(() -> service.getByDrugKey("nothing:1mg:tablet"))
+                .isInstanceOf(ResourceNotFoundException.class)
+                .hasMessageContaining("nothing:1mg:tablet");
+    }
 }

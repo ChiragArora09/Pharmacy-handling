@@ -610,4 +610,67 @@ class PrescriptionServiceTest {
 
         assertThat(service.getByPatientAtPharmacy(PATIENT_ID, otherPharmacy)).isEmpty();
     }
+
+    // ------------------------------------------------------------------ reminders (called by pharmacy-service)
+
+    @Test
+    void pauseReminders_marksTheRefillAsRequestedToday() {
+        Prescription rx = stored(alreadyFilled(2));
+
+        PrescriptionResponse response = service.pauseReminders(RX_ID);
+
+        assertThat(rx.getRefillRequestedAt()).isEqualTo(TODAY);
+        assertThat(response.refillRequestedAt()).isEqualTo(TODAY);
+    }
+
+    @Test
+    void pauseReminders_calledTwice_keepsTheFirstDate_andSavesOnce() {
+        Prescription rx = stored(alreadyFilled(2));
+        rx.setRefillRequestedAt(TODAY.minusDays(2));
+
+        service.pauseReminders(RX_ID);
+
+        assertThat(rx.getRefillRequestedAt()).isEqualTo(TODAY.minusDays(2));
+        verify(prescriptionRepository, never()).save(any(Prescription.class));
+    }
+
+    @Test
+    void pauseReminders_onAFinishedPrescription_isRefused() {
+        Prescription rx = stored(alreadyFilled(2));
+        rx.setStatus(Prescription.Status.CANCELLED);
+
+        assertThatThrownBy(() -> service.pauseReminders(RX_ID))
+                .isInstanceOf(BusinessRuleViolationException.class).hasMessageContaining("CANCELLED");
+    }
+
+    @Test
+    void resumeReminders_clearsTheFlag_andIsHarmlessTwice() {
+        Prescription rx = stored(alreadyFilled(2));
+        rx.setRefillRequestedAt(TODAY);
+
+        service.resumeReminders(RX_ID);
+        assertThat(rx.getRefillRequestedAt()).isNull();
+
+        service.resumeReminders(RX_ID);
+        assertThat(rx.getRefillRequestedAt()).isNull();
+    }
+
+    @Test
+    void pauseAndResume_forAnUnknownPrescription_areNotFound() {
+        when(prescriptionRepository.findById(RX_ID)).thenReturn(Optional.empty());
+
+        assertThatThrownBy(() -> service.pauseReminders(RX_ID)).isInstanceOf(ResourceNotFoundException.class);
+        assertThatThrownBy(() -> service.resumeReminders(RX_ID)).isInstanceOf(ResourceNotFoundException.class);
+    }
+
+    @Test
+    void aPausedPrescription_isNotEligibleForASecondRefill() {
+        stored(alreadyFilled(2));
+        service.pauseReminders(RX_ID);
+
+        RefillEligibilityResponse answer = service.checkRefillEligibility(RX_ID);
+
+        assertThat(answer.eligible()).isFalse();
+        assertThat(answer.reason()).isEqualTo(EligibilityReason.REFILL_ALREADY_REQUESTED);
+    }
 }

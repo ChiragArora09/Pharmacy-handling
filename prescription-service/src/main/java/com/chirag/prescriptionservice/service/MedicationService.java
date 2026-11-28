@@ -65,6 +65,14 @@ public class MedicationService {
         return PageResponse.of(found.map(PrescriptionMapper::toResponse));
     }
 
+    // pharmacy-service checks a drug key here before it saves a stock status for it.
+    public MedicationResponse getByDrugKey(String drugKey) {
+        String key = drugKey == null ? "" : drugKey.trim();
+        return medicationRepository.findFirstByDrugKey(key)
+                .map(PrescriptionMapper::toResponse)
+                .orElseThrow(() -> new ResourceNotFoundException("No medication with the drug key: " + key));
+    }
+
     // For other services in this application (for example when a prescription is created).
     public Medication findEntityById(Long id) {
         return medicationRepository.findById(id)

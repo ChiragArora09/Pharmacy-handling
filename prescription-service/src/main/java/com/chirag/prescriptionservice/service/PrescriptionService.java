@@ -214,6 +214,35 @@ public class PrescriptionService {
         return PrescriptionMapper.toResponse(prescriptionRepository.save(rx));
     }
 
+    // ------------------------------------------------------------------ reminders and open refills
+
+    // pharmacy-service calls this when a refill is requested. While a refill is open the daily scan skips the
+    // prescription, so the patient is not reminded about something already requested. Calling it twice is fine.
+    @Transactional
+    public PrescriptionResponse pauseReminders(UUID id) {
+        Prescription rx = findEntityById(id);
+        if (rx.getStatus() != Prescription.Status.ACTIVE) {
+            throw new BusinessRuleViolationException(
+                    "Cannot pause reminders for a prescription with status " + rx.getStatus());
+        }
+        if (rx.getRefillRequestedAt() == null) {
+            rx.setRefillRequestedAt(today());
+            rx = prescriptionRepository.save(rx);
+        }
+        return PrescriptionMapper.toResponse(rx);
+    }
+
+    // pharmacy-service calls this when a refill failed, so reminders start again. Calling it twice is fine.
+    @Transactional
+    public PrescriptionResponse resumeReminders(UUID id) {
+        Prescription rx = findEntityById(id);
+        if (rx.getRefillRequestedAt() != null) {
+            rx.setRefillRequestedAt(null);
+            rx = prescriptionRepository.save(rx);
+        }
+        return PrescriptionMapper.toResponse(rx);
+    }
+
     // ------------------------------------------------------------------ cancel
 
     // The doctor cancels an active prescription. Cancelling twice is fine. An expired or completed
