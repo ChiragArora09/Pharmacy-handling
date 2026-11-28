@@ -1,0 +1,13 @@
+target/
+*.class
+.idea/
+*.iml
+out/
+.DS_Store
+*.log
+.env
+
+# Local working guides (not part of the project)
+START-HERE.md
+STEP-*.md
+guides/

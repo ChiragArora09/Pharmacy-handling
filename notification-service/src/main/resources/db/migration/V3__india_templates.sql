@@ -1,0 +1,8 @@
+-- notification-service (Step 3A): the five message templates, worded for India (still EMAIL).
+-- Placeholders are unchanged: {{firstName}} {{medication}} {{dueDate}} {{pharmacyName}} {{pharmacyPhone}} {{reason}}.
+-- The templates are UPDATED IN PLACE, matched by template_code.
+UPDATE notification_templates SET subject = 'Time to refill {{medication}}', body_template = 'Namaste {{firstName}}, your {{medication}} is due for a refill on {{dueDate}}. Open the app and tap Request refill, and {{pharmacyName}} will keep it ready.' WHERE template_code = 'REFILL_DUE';
+UPDATE notification_templates SET subject = '{{medication}}: you need a new prescription', body_template = 'Namaste {{firstName}}, your {{medication}} has no refills left and was due on {{dueDate}}. Please meet your doctor for a new prescription.' WHERE template_code = 'RENEWAL_NEEDED';
+UPDATE notification_templates SET subject = 'Your {{medication}} refill is overdue', body_template = 'Namaste {{firstName}}, your {{medication}} refill was due on {{dueDate}} and has not been requested yet. Open the app and tap Request refill, or call {{pharmacyName}} on {{pharmacyPhone}}.' WHERE template_code = 'REFILL_OVERDUE';
+UPDATE notification_templates SET subject = 'Your {{medication}} is ready for pickup', body_template = 'Namaste {{firstName}}, your {{medication}} is ready for pickup at {{pharmacyName}}. Phone: {{pharmacyPhone}}.' WHERE template_code = 'READY_FOR_PICKUP';
+UPDATE notification_templates SET subject = 'There is a problem with your {{medication}} refill', body_template = 'Namaste {{firstName}}, there is a problem with your {{medication}} refill at {{pharmacyName}}: {{reason}}. Please call the pharmacy on {{pharmacyPhone}} if you have questions.' WHERE template_code = 'FILL_PROBLEM';
