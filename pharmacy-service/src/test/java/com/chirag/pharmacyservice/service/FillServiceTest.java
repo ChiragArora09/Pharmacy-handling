@@ -7,6 +7,8 @@ import com.chirag.pharmacyservice.client.PrescriptionClient;
 import com.chirag.pharmacyservice.dto.request.StatusChangeRequest;
 import com.chirag.pharmacyservice.dto.response.FillHistoryResponse;
 import com.chirag.pharmacyservice.dto.response.FillResponse;
+import com.chirag.pharmacyservice.dto.response.FillStatsResponse;
+import com.chirag.pharmacyservice.dto.response.FillSummaryResponse;
 import com.chirag.pharmacyservice.entity.FillRecord;
 import com.chirag.pharmacyservice.entity.FillRecord.FillStatus;
 import com.chirag.pharmacyservice.entity.FillStatusHistory;
@@ -375,6 +377,79 @@ class FillServiceTest {
         assertThat(service.list(meera, FillStatus.READY_FOR_PICKUP)).isEmpty();
     }
 
+    // ------------------------------------------------------------------ fills of one prescription, daily numbers
+
+    @Test
+    void listByPrescription_patientSeesOwnOnly_pharmacySeesItsOwnOnly_andStatusStillFilters() {
+        FillRecord mine = fill(FillStatus.PENDING, 0);
+        FillRecord other = fill(FillStatus.READY_FOR_PICKUP, 1);
+        other.setPatientId(PRIYA);
+        other.setPharmacy(Pharmacy.builder().pharmacyId(NAMMA).name("Namma").build());
+        when(fills.findTop100ByPrescriptionIdOrderByRequestedAtDescFillRecordIdDesc(RX)).thenReturn(List.of(mine, other));
+
+        assertThat(service.list(rohan, null, RX)).hasSize(1);
+        assertThat(service.list(priya, null, RX)).hasSize(1);
+        assertThat(service.list(meera, null, RX)).hasSize(1);
+        assertThat(service.list(suresh, FillStatus.READY_FOR_PICKUP, RX)).hasSize(1);
+        assertThat(service.list(meera, FillStatus.READY_FOR_PICKUP, RX)).isEmpty();
+        assertThatThrownBy(() -> service.list(new CurrentUser(UUID.randomUUID(), Role.ADMIN, null, null), null, RX))
+                .isInstanceOf(AccessDeniedException.class);
+    }
+
+    private FillRecord requestedOn(LocalDateTime requested, FillStatus status) {
+        return FillRecord.builder().fillRecordId(UUID.randomUUID()).prescriptionId(RX).patientId(ROHAN).medicationName("Dolo 650")
+                .pharmacy(saiKrupa).idempotencyKey("k").fillStatus(status).requestedAt(requested).version(0L).build();
+    }
+
+    @Test
+    void stats_countsPerDay_withZeroDays_andAverages() {
+        FillRecord picked = requestedOn(LocalDateTime.of(2026, 11, 25, 9, 0), FillStatus.PICKED_UP);
+        picked.setFilledAt(LocalDateTime.of(2026, 11, 25, 11, 0));      // 2 hours to ready
+        picked.setPickedUpAt(LocalDateTime.of(2026, 11, 25, 15, 0));    // 6 hours to pickup
+        FillRecord ready = requestedOn(LocalDateTime.of(2026, 11, 25, 10, 0), FillStatus.READY_FOR_PICKUP);
+        ready.setFilledAt(LocalDateTime.of(2026, 11, 25, 14, 0));       // 4 hours to ready
+        FillRecord failed = requestedOn(LocalDateTime.of(2026, 11, 27, 1, 0), FillStatus.FAILED);
+        FillRecord cancelled = requestedOn(LocalDateTime.of(2026, 11, 27, 2, 0), FillStatus.CANCELLED);
+        when(fills.findByPharmacy_PharmacyIdAndRequestedAtGreaterThanEqualAndRequestedAtLessThan(
+                SAI_KRUPA, LocalDateTime.of(2026, 11, 25, 0, 0), LocalDateTime.of(2026, 11, 28, 0, 0)))
+                .thenReturn(List.of(picked, ready, failed, cancelled));
+
+        FillStatsResponse stats = service.stats(meera, LocalDate.of(2026, 11, 25), LocalDate.of(2026, 11, 27));
+
+        assertThat(stats.requested()).isEqualTo(4);
+        assertThat(stats.pickedUp()).isEqualTo(1);
+        assertThat(stats.failed()).isEqualTo(1);
+        assertThat(stats.cancelled()).isEqualTo(1);
+        assertThat(stats.averageHoursToReady()).isEqualTo(3.0);
+        assertThat(stats.averageHoursToPickup()).isEqualTo(6.0);
+        assertThat(stats.days()).hasSize(3);
+        assertThat(stats.days().get(0).requested()).isEqualTo(2);
+        assertThat(stats.days().get(1).requested()).isEqualTo(0);
+        assertThat(stats.days().get(2).failed()).isEqualTo(1);
+    }
+
+    @Test
+    void stats_withoutDatesIsTheLastSevenDaysEndingToday_andNoFillsGivesNullAverages() {
+        FillStatsResponse stats = service.stats(meera, null, null);
+
+        assertThat(stats.to()).isEqualTo(LocalDate.of(2026, 11, 27));
+        assertThat(stats.from()).isEqualTo(LocalDate.of(2026, 11, 21));
+        assertThat(stats.days()).hasSize(7);
+        assertThat(stats.requested()).isZero();
+        assertThat(stats.averageHoursToReady()).isNull();
+        assertThat(stats.averageHoursToPickup()).isNull();
+    }
+
+    @Test
+    void stats_refusesABackwardsRange_aTooLongRange_andNonPharmacies() {
+        assertThatThrownBy(() -> service.stats(meera, LocalDate.of(2026, 11, 20), LocalDate.of(2026, 11, 10)))
+                .isInstanceOf(BusinessRuleViolationException.class);
+        assertThatThrownBy(() -> service.stats(meera, LocalDate.of(2026, 10, 1), LocalDate.of(2026, 11, 1)))
+                .isInstanceOf(BusinessRuleViolationException.class).hasMessageContaining("31");
+        assertThat(service.stats(meera, LocalDate.of(2026, 10, 1), LocalDate.of(2026, 10, 31)).days()).hasSize(31);
+        assertThatThrownBy(() -> service.stats(rohan, null, null)).isInstanceOf(AccessDeniedException.class);
+    }
+
     @Test
     void getAndHistory_followTheOwnershipRules() {
         when(fills.findById(FILL_ID)).thenReturn(Optional.of(fill(FillStatus.PENDING, 0)));
@@ -464,5 +539,103 @@ class FillServiceTest {
         doThrow(new PrescriptionServiceUnavailableException("down")).when(client).resumeReminders(RX);
 
         assertThatThrownBy(() -> service.failStaleFill(FILL_ID)).isInstanceOf(PrescriptionServiceUnavailableException.class);
+    }
+
+    // ------------------------------------------------------------------ cancel and summary
+
+    @Test
+    void aPatientCancelsAPendingRefill_historyIsWritten_andRemindersResume() {
+        FillRecord f = fill(FillStatus.PENDING, 0);
+        when(fills.findById(FILL_ID)).thenReturn(Optional.of(f));
+
+        FillResponse r = service.cancel(rohan, FILL_ID);
+
+        assertThat(r.fillStatus()).isEqualTo(FillStatus.CANCELLED);
+        assertThat(f.getNotes()).isEqualTo("Cancelled by the patient");
+        ArgumentCaptor<FillStatusHistory> row = ArgumentCaptor.forClass(FillStatusHistory.class);
+        verify(history).save(row.capture());
+        assertThat(row.getValue().getFromStatus()).isEqualTo(FillStatus.PENDING);
+        assertThat(row.getValue().getToStatus()).isEqualTo(FillStatus.CANCELLED);
+        assertThat(row.getValue().getChangedBy()).isEqualTo("user " + rohan.userId());
+        verify(client).resumeReminders(RX);
+    }
+
+    @Test
+    void aPatientCanCancelWhileTheFillWaitsForStock() {
+        when(fills.findById(FILL_ID)).thenReturn(Optional.of(fill(FillStatus.OUT_OF_STOCK, 1)));
+
+        assertThat(service.cancel(rohan, FILL_ID).fillStatus()).isEqualTo(FillStatus.CANCELLED);
+    }
+
+    @Test
+    void aPatientCannotCancelOnceThePharmacyHasStarted() {
+        for (FillStatus status : new FillStatus[]{FillStatus.IN_PROGRESS, FillStatus.READY_FOR_PICKUP,
+                FillStatus.PICKED_UP, FillStatus.FAILED, FillStatus.CANCELLED}) {
+            when(fills.findById(FILL_ID)).thenReturn(Optional.of(fill(status, 3)));
+            assertThatThrownBy(() -> service.cancel(rohan, FILL_ID))
+                    .as("from " + status).isInstanceOf(BusinessRuleViolationException.class);
+        }
+        verify(client, never()).resumeReminders(any());
+        verify(history, never()).save(any());
+    }
+
+    @Test
+    void aPatientCannotCancelSomeoneElsesFill_andPharmaciesCannotUseThisCall() {
+        when(fills.findById(FILL_ID)).thenReturn(Optional.of(fill(FillStatus.PENDING, 0)));
+
+        assertThatThrownBy(() -> service.cancel(priya, FILL_ID)).isInstanceOf(AccessDeniedException.class);
+        assertThatThrownBy(() -> service.cancel(meera, FILL_ID)).isInstanceOf(AccessDeniedException.class);
+        verify(client, never()).resumeReminders(any());
+    }
+
+    @Test
+    void cancellingAnUnknownFill_isNotFound() {
+        when(fills.findById(FILL_ID)).thenReturn(Optional.empty());
+
+        assertThatThrownBy(() -> service.cancel(rohan, FILL_ID)).isInstanceOf(ResourceNotFoundException.class);
+    }
+
+    @Test
+    void ifRemindersCannotBeResumedAfterACancel_theErrorGoesUp_soTheCancelIsRolledBack() {
+        when(fills.findById(FILL_ID)).thenReturn(Optional.of(fill(FillStatus.PENDING, 0)));
+        doThrow(new PrescriptionServiceUnavailableException("down")).when(client).resumeReminders(RX);
+
+        assertThatThrownBy(() -> service.cancel(rohan, FILL_ID)).isInstanceOf(PrescriptionServiceUnavailableException.class);
+    }
+
+    @Test
+    void aPharmacyMayAlsoMoveAFillToCancelled_andRemindersResume() {
+        when(fills.findById(FILL_ID)).thenReturn(Optional.of(fill(FillStatus.PENDING, 0)));
+
+        service.changeStatus(meera, FILL_ID, move(FillStatus.CANCELLED, 0));
+
+        verify(client).resumeReminders(RX);
+    }
+
+    @Test
+    void theQueueSummary_countsEachStatus_andOpenIsTheSumOfTheFourOpenOnes() {
+        when(fills.countByPharmacy_PharmacyIdAndFillStatus(SAI_KRUPA, FillStatus.PENDING)).thenReturn(3L);
+        when(fills.countByPharmacy_PharmacyIdAndFillStatus(SAI_KRUPA, FillStatus.IN_PROGRESS)).thenReturn(2L);
+        when(fills.countByPharmacy_PharmacyIdAndFillStatus(SAI_KRUPA, FillStatus.READY_FOR_PICKUP)).thenReturn(1L);
+        when(fills.countByPharmacy_PharmacyIdAndFillStatus(SAI_KRUPA, FillStatus.OUT_OF_STOCK)).thenReturn(4L);
+        when(fills.countByPharmacy_PharmacyIdAndFillStatus(SAI_KRUPA, FillStatus.PICKED_UP)).thenReturn(10L);
+        when(fills.countByPharmacy_PharmacyIdAndFillStatus(SAI_KRUPA, FillStatus.FAILED)).thenReturn(5L);
+        when(fills.countByPharmacy_PharmacyIdAndFillStatus(SAI_KRUPA, FillStatus.CANCELLED)).thenReturn(6L);
+
+        FillSummaryResponse r = service.summary(meera);
+
+        assertThat(r.pending()).isEqualTo(3);
+        assertThat(r.inProgress()).isEqualTo(2);
+        assertThat(r.readyForPickup()).isEqualTo(1);
+        assertThat(r.outOfStock()).isEqualTo(4);
+        assertThat(r.pickedUp()).isEqualTo(10);
+        assertThat(r.failed()).isEqualTo(5);
+        assertThat(r.cancelled()).isEqualTo(6);
+        assertThat(r.open()).isEqualTo(10);
+    }
+
+    @Test
+    void theQueueSummary_isForPharmaciesOnly() {
+        assertThatThrownBy(() -> service.summary(rohan)).isInstanceOf(AccessDeniedException.class);
     }
 }

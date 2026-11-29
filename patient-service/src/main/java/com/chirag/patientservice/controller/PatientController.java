@@ -2,6 +2,7 @@ package com.chirag.patientservice.controller;
 
 import com.chirag.common.security.CurrentUser;
 import com.chirag.patientservice.dto.request.AddInsuranceRequest;
+import com.chirag.patientservice.dto.request.DeactivateAccountRequest;
 import com.chirag.patientservice.dto.request.UpdatePatientRequest;
 import com.chirag.patientservice.dto.request.UpdatePreferenceRequest;
 import com.chirag.patientservice.dto.response.InsuranceResponse;
@@ -9,6 +10,7 @@ import com.chirag.patientservice.dto.response.PatientLookupResponse;
 import com.chirag.patientservice.dto.response.PatientResponse;
 import com.chirag.patientservice.dto.response.PreferenceResponse;
 import com.chirag.patientservice.entity.NotificationPreference;
+import com.chirag.patientservice.service.AccountService;
 import com.chirag.patientservice.service.InsuranceService;
 import com.chirag.patientservice.service.PatientService;
 import com.chirag.patientservice.service.PreferenceService;
@@ -46,6 +48,7 @@ public class PatientController {
     private final PatientService patientService;
     private final PreferenceService preferenceService;
     private final InsuranceService insuranceService;
+    private final AccountService accountService;
 
     @Operation(summary = "Find a patient by exact email",
             description = "Pharmacy login only. A pharmacy uses this to get the patientId before it writes a prescription.")
@@ -94,6 +97,18 @@ public class PatientController {
         return preferenceService.update(patientId, channel, request);
     }
 
+    @Operation(summary = "Deactivate my account",
+            description = "Patient login only, for your own account. Send your password to confirm. The login is switched off and all reminders stop; "
+                    + "your prescriptions and fills stay as history. There is no undo in this version.")
+    @PreAuthorize("hasRole('PATIENT')")
+    @PostMapping("/{patientId}/deactivate")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    public void deactivate(@PathVariable("patientId") UUID patientId,
+                           @Valid @RequestBody DeactivateAccountRequest request) {
+        CurrentUser.current().requireOwnPatient(patientId);
+        accountService.deactivate(patientId, request.password());
+    }
+
     @Operation(summary = "List my insurance policies", description = "Patient login only. Newest first.")
     @PreAuthorize("hasRole('PATIENT')")
     @GetMapping("/{patientId}/insurance")
@@ -109,6 +124,17 @@ public class PatientController {
                                                           @Valid @RequestBody AddInsuranceRequest request) {
         CurrentUser.current().requireOwnPatient(patientId);
         return ResponseEntity.status(HttpStatus.CREATED).body(insuranceService.add(patientId, request));
+    }
+
+    @Operation(summary = "Change an insurance policy",
+            description = "Patient login only. Send all three fields; they replace the old ones. 404 when the policy is not yours.")
+    @PreAuthorize("hasRole('PATIENT')")
+    @PutMapping("/{patientId}/insurance/{planId}")
+    public InsuranceResponse updateInsurance(@PathVariable("patientId") UUID patientId,
+                                             @PathVariable("planId") Long planId,
+                                             @Valid @RequestBody AddInsuranceRequest request) {
+        CurrentUser.current().requireOwnPatient(patientId);
+        return insuranceService.update(patientId, planId, request);
     }
 
     @Operation(summary = "Remove an insurance policy", description = "Patient login only.")

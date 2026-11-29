@@ -5,6 +5,8 @@ import com.chirag.pharmacyservice.dto.request.FillRequest;
 import com.chirag.pharmacyservice.dto.request.StatusChangeRequest;
 import com.chirag.pharmacyservice.dto.response.FillHistoryResponse;
 import com.chirag.pharmacyservice.dto.response.FillResponse;
+import com.chirag.pharmacyservice.dto.response.FillStatsResponse;
+import com.chirag.pharmacyservice.dto.response.FillSummaryResponse;
 import com.chirag.pharmacyservice.dto.response.MaintenanceResult;
 import com.chirag.pharmacyservice.entity.FillRecord;
 import com.chirag.pharmacyservice.job.StaleFillJob;
@@ -14,6 +16,7 @@ import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
+import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
@@ -26,6 +29,7 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
+import java.time.LocalDate;
 import java.util.List;
 import java.util.UUID;
 
@@ -67,13 +71,36 @@ public class FillController {
     }
 
     @Operation(summary = "List fills",
-            description = "A patient login gets their own fills. A pharmacy login gets the fills at its own pharmacy (its queue). Newest first, at most 100.")
+            description = "A patient login gets their own fills. A pharmacy login gets the fills at its own pharmacy (its queue). Newest first, at most 100. Filter with status and/or prescriptionId.")
     @PreAuthorize("hasAnyRole('PATIENT','PHARMACY')")
     @GetMapping
     public List<FillResponse> list(
             @Parameter(description = "Optional: only fills in this status")
-            @RequestParam(value = "status", required = false) FillRecord.FillStatus status) {
-        return fillService.list(CurrentUser.current(), status);
+            @RequestParam(value = "status", required = false) FillRecord.FillStatus status,
+            @Parameter(description = "Optional: only the fills of this prescription")
+            @RequestParam(value = "prescriptionId", required = false) UUID prescriptionId) {
+        return fillService.list(CurrentUser.current(), status, prescriptionId);
+    }
+
+    @Operation(summary = "Queue summary",
+            description = "Pharmacy login only. The number of fills at this pharmacy in each status, and how many are open.")
+    @PreAuthorize("hasRole('PHARMACY')")
+    @GetMapping("/summary")
+    public FillSummaryResponse summary() {
+        return fillService.summary(CurrentUser.current());
+    }
+
+    @Operation(summary = "Daily numbers",
+            description = "Pharmacy login only. For each day: fills requested, picked up, failed and cancelled, plus the average hours "
+                    + "to ready and to pickup. Without dates: the last 7 days. At most 31 days.")
+    @PreAuthorize("hasRole('PHARMACY')")
+    @GetMapping("/stats")
+    public FillStatsResponse stats(
+            @Parameter(description = "First day, e.g. 2026-11-01") @RequestParam(value = "from", required = false)
+            @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate from,
+            @Parameter(description = "Last day, included, e.g. 2026-11-07") @RequestParam(value = "to", required = false)
+            @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate to) {
+        return fillService.stats(CurrentUser.current(), from, to);
     }
 
     @Operation(summary = "Get one fill")
@@ -98,6 +125,15 @@ public class FillController {
     @PostMapping("/{id}/status")
     public FillResponse changeStatus(@PathVariable("id") UUID id, @Valid @RequestBody StatusChangeRequest request) {
         return fillService.changeStatus(CurrentUser.current(), id, request);
+    }
+
+    @Operation(summary = "Cancel my refill request",
+            description = "Patient login only, for their own fill. Allowed while the fill is PENDING or OUT_OF_STOCK. "
+                    + "400 once the pharmacy has started it. Reminders resume.")
+    @PreAuthorize("hasRole('PATIENT')")
+    @PostMapping("/{id}/cancel")
+    public FillResponse cancel(@PathVariable("id") UUID id) {
+        return fillService.cancel(CurrentUser.current(), id);
     }
 
     @Operation(summary = "Run the stale-fill check now",

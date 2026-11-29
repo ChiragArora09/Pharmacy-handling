@@ -1,5 +1,6 @@
 package com.chirag.prescriptionservice.service;
 
+import com.chirag.prescriptionservice.client.PatientClient;
 import com.chirag.prescriptionservice.dto.request.CreatePrescriptionRequest;
 import com.chirag.prescriptionservice.dto.request.RecordFillRequest;
 import com.chirag.prescriptionservice.dto.response.DuePrescriptionResponse;
@@ -10,6 +11,7 @@ import com.chirag.prescriptionservice.dto.response.HousekeepingResult;
 import com.chirag.prescriptionservice.dto.response.PageResponse;
 import com.chirag.prescriptionservice.dto.response.PrescriptionResponse;
 import com.chirag.prescriptionservice.dto.response.RefillEligibilityResponse;
+import com.chirag.prescriptionservice.dto.response.UpcomingRefillResponse;
 import com.chirag.prescriptionservice.entity.Medication;
 import com.chirag.prescriptionservice.entity.Prescriber;
 import com.chirag.prescriptionservice.entity.Prescription;
@@ -28,6 +30,8 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Clock;
 import java.time.LocalDate;
+import java.time.temporal.ChronoUnit;
+import java.util.Comparator;
 import java.util.List;
 import java.util.UUID;
 
@@ -50,6 +54,7 @@ public class PrescriptionService {
     private final MedicationService medicationService;
     private final PrescriberService prescriberService;
     private final Clock clock;
+    private final PatientClient patientClient;
 
     // ------------------------------------------------------------------ create and read
 
@@ -65,6 +70,13 @@ public class PrescriptionService {
         String rxNumber = request.rxNumber().trim();
         if (prescriptionRepository.existsByRxNumber(rxNumber)) {
             throw new ConflictException("A prescription with Rx number " + rxNumber + " already exists");
+        }
+        // The patient must exist in patient-service and have an active account. If patient-service does not
+        // answer, nothing is saved and the caller gets a 503.
+        PatientClient.PatientStatus patient = patientClient.find(request.patientId())
+                .orElseThrow(() -> new BusinessRuleViolationException("No patient found with id " + request.patientId()));
+        if (!patient.active()) {
+            throw new BusinessRuleViolationException("This patient's account is not active");
         }
         Medication medication = medicationService.findEntityById(request.medicationId());
         Prescriber prescriber = prescriberService.findEntityById(request.prescriberId());
@@ -128,13 +140,55 @@ public class PrescriptionService {
         return rx.getRefillsRemaining() > 0 && !expired ? DueReason.REFILL_DUE : DueReason.RENEWAL_NEEDED;
     }
 
+    // ------------------------------------------------------------------ the patient's upcoming refills
+
+    static final int DUE_SOON_DAYS = 3;
+
+    // The dashboard list for one patient: active prescriptions that are overdue, due within 'days' days, or
+    // waiting for their first fill. Earliest due date first; the ones waiting for a first fill come last.
+    public List<UpcomingRefillResponse> upcomingRefills(UUID patientId, int days) {
+        if (days < 1 || days > 365) {
+            throw new BusinessRuleViolationException("days must be 1 to 365");
+        }
+        LocalDate today = today();
+        LocalDate limit = today.plusDays(days);
+        return prescriptionRepository.findByPatientIdOrderByWrittenDateDesc(patientId).stream()
+                .filter(rx -> rx.getStatus() == Prescription.Status.ACTIVE)
+                .filter(rx -> rx.getNextRefillDueDate() == null || !rx.getNextRefillDueDate().isAfter(limit))
+                .map(rx -> toUpcoming(rx, today))
+                .sorted(Comparator.comparing(UpcomingRefillResponse::nextRefillDueDate, Comparator.nullsLast(Comparator.naturalOrder()))
+                        .thenComparing(UpcomingRefillResponse::rxNumber))
+                .toList();
+    }
+
+    private UpcomingRefillResponse toUpcoming(Prescription rx, LocalDate today) {
+        RefillEligibilityResponse eligibility = evaluateEligibility(rx);
+        LocalDate due = rx.getNextRefillDueDate();
+        Integer daysLeft = due == null ? null : (int) ChronoUnit.DAYS.between(today, due);
+        UpcomingRefillResponse.State state;
+        if (due == null) {
+            state = UpcomingRefillResponse.State.AWAITING_FIRST_FILL;
+        } else if (daysLeft < 0) {
+            state = UpcomingRefillResponse.State.OVERDUE;
+        } else if (daysLeft <= DUE_SOON_DAYS) {
+            state = UpcomingRefillResponse.State.DUE_SOON;
+        } else {
+            state = UpcomingRefillResponse.State.UPCOMING;
+        }
+        return new UpcomingRefillResponse(rx.getPrescriptionId(), rx.getRxNumber(), rx.getPharmacyId(),
+                PrescriptionMapper.toResponse(rx.getMedication()), due, daysLeft, rx.getRefillsRemaining(), state,
+                rx.getRefillRequestedAt() != null, eligibility.eligible(), eligibility.message());
+    }
+
     // ------------------------------------------------------------------ can it be filled now?
 
     // pharmacy-service asks this before it opens a fill. Always answers (the prescription must exist):
     // eligible true or false, with the reason and a message in plain English.
     public RefillEligibilityResponse checkRefillEligibility(UUID id) {
-        Prescription rx = findEntityById(id);
+        return evaluateEligibility(findEntityById(id));
+    }
 
+    private RefillEligibilityResponse evaluateEligibility(Prescription rx) {
         if (rx.getStatus() == Prescription.Status.CANCELLED) {
             return refused(rx, EligibilityReason.CANCELLED,
                     "This prescription was cancelled.");

@@ -2,6 +2,9 @@ package com.chirag.patientservice.service;
 
 import com.chirag.patientservice.dto.request.UpdatePatientRequest;
 import com.chirag.patientservice.dto.response.ContactResponse;
+import com.chirag.patientservice.dto.response.PatientStatusResponse;
+import com.chirag.patientservice.entity.AppUser;
+import com.chirag.patientservice.repository.AppUserRepository;
 import com.chirag.patientservice.dto.response.PatientLookupResponse;
 import com.chirag.patientservice.dto.response.PatientResponse;
 import com.chirag.patientservice.dto.response.PreferenceResponse;
@@ -34,13 +37,15 @@ class PatientServiceTest {
 
     private PatientRepository patientRepository;
     private PreferenceService preferenceService;
+    private AppUserRepository appUserRepository;
     private PatientService service;
 
     @BeforeEach
     void setUp() {
         patientRepository = mock(PatientRepository.class);
         preferenceService = mock(PreferenceService.class);
-        service = new PatientService(patientRepository, preferenceService);
+        appUserRepository = mock(AppUserRepository.class);
+        service = new PatientService(patientRepository, preferenceService, appUserRepository);
         when(patientRepository.save(any(Patient.class))).thenAnswer(call -> call.getArgument(0));
     }
 
@@ -153,5 +158,50 @@ class PatientServiceTest {
     @Test
     void contactFor_anUnknownPatient_isNotFound() {
         assertThatThrownBy(() -> service.contactFor(PATIENT_ID)).isInstanceOf(ResourceNotFoundException.class);
+    }
+
+    // ------------------------------------------------------------------ status, for other services
+
+    private AppUser login(boolean active) {
+        return AppUser.builder().userId(UUID.randomUUID()).email("rohan.mehta@demo.test").passwordHash("x")
+                .role(AppUser.Role.PATIENT).patientId(PATIENT_ID).active(active).build();
+    }
+
+    @Test
+    void statusOf_aPatientWithAnActiveLogin_isActive() {
+        when(patientRepository.findById(PATIENT_ID)).thenReturn(Optional.of(rohan()));
+        when(appUserRepository.findByPatientId(PATIENT_ID)).thenReturn(Optional.of(login(true)));
+
+        assertThat(service.statusOf(PATIENT_ID)).isEqualTo(new PatientStatusResponse(PATIENT_ID, true));
+    }
+
+    @Test
+    void statusOf_aSwitchedOffLogin_isNotActive() {
+        when(patientRepository.findById(PATIENT_ID)).thenReturn(Optional.of(rohan()));
+        when(appUserRepository.findByPatientId(PATIENT_ID)).thenReturn(Optional.of(login(false)));
+
+        assertThat(service.statusOf(PATIENT_ID).active()).isFalse();
+    }
+
+    @Test
+    void statusOf_aPatientRecordWithoutALogin_countsAsActive() {
+        when(patientRepository.findById(PATIENT_ID)).thenReturn(Optional.of(rohan()));
+        when(appUserRepository.findByPatientId(PATIENT_ID)).thenReturn(Optional.empty());
+
+        assertThat(service.statusOf(PATIENT_ID).active()).isTrue();
+    }
+
+    @Test
+    void statusOf_anUnknownPatient_isNotFound() {
+        assertThatThrownBy(() -> service.statusOf(PATIENT_ID)).isInstanceOf(ResourceNotFoundException.class);
+    }
+
+    @Test
+    void contactFor_tellsWhetherTheAccountIsActive() {
+        when(patientRepository.findById(PATIENT_ID)).thenReturn(Optional.of(rohan()));
+        when(preferenceService.list(PATIENT_ID)).thenReturn(List.of());
+        when(appUserRepository.findByPatientId(PATIENT_ID)).thenReturn(Optional.of(login(false)));
+
+        assertThat(service.contactFor(PATIENT_ID).active()).isFalse();
     }
 }

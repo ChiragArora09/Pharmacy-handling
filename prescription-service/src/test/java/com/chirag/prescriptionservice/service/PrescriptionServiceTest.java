@@ -1,5 +1,6 @@
 package com.chirag.prescriptionservice.service;
 
+import com.chirag.prescriptionservice.client.PatientClient;
 import com.chirag.prescriptionservice.dto.request.CreatePrescriptionRequest;
 import com.chirag.prescriptionservice.dto.request.RecordFillRequest;
 import com.chirag.prescriptionservice.dto.response.DuePrescriptionResponse;
@@ -9,12 +10,14 @@ import com.chirag.prescriptionservice.dto.response.FillType;
 import com.chirag.prescriptionservice.dto.response.HousekeepingResult;
 import com.chirag.prescriptionservice.dto.response.PageResponse;
 import com.chirag.prescriptionservice.dto.response.PrescriptionResponse;
+import com.chirag.prescriptionservice.dto.response.UpcomingRefillResponse;
 import com.chirag.prescriptionservice.dto.response.RefillEligibilityResponse;
 import com.chirag.prescriptionservice.entity.Medication;
 import com.chirag.prescriptionservice.entity.Prescriber;
 import com.chirag.prescriptionservice.entity.Prescription;
 import com.chirag.prescriptionservice.exception.BusinessRuleViolationException;
 import com.chirag.prescriptionservice.exception.ConflictException;
+import com.chirag.prescriptionservice.exception.PatientServiceUnavailableException;
 import com.chirag.prescriptionservice.exception.ResourceNotFoundException;
 import com.chirag.prescriptionservice.repository.PrescriptionRepository;
 import org.junit.jupiter.api.BeforeEach;
@@ -60,6 +63,7 @@ class PrescriptionServiceTest {
     private PrescriptionRepository prescriptionRepository;
     private MedicationService medicationService;
     private PrescriberService prescriberService;
+    private PatientClient patientClient;
     private PrescriptionService service;
 
     private Medication medication;
@@ -70,7 +74,10 @@ class PrescriptionServiceTest {
         prescriptionRepository = mock(PrescriptionRepository.class);
         medicationService = mock(MedicationService.class);
         prescriberService = mock(PrescriberService.class);
-        service = new PrescriptionService(prescriptionRepository, medicationService, prescriberService, CLOCK);
+        patientClient = mock(PatientClient.class);
+        service = new PrescriptionService(prescriptionRepository, medicationService, prescriberService, CLOCK, patientClient);
+        // By default the patient exists and is active.
+        when(patientClient.find(any(UUID.class))).thenReturn(Optional.of(new PatientClient.PatientStatus(PATIENT_ID, true)));
 
         medication = Medication.builder().medicationId(14L).productCode("IN-MED-0014").name("Dolo 650")
                 .genericName("paracetamol").strength("650 mg").form("tablet").controlled(false)
@@ -559,6 +566,35 @@ class PrescriptionServiceTest {
                 .hasMessageContaining("expiration date");
     }
 
+    // ------------------------------------------------------------------ the patient must exist and be active
+
+    @Test
+    void create_forAPatientThatDoesNotExist_isRejected_andNothingIsSaved() {
+        when(patientClient.find(PATIENT_ID)).thenReturn(Optional.empty());
+
+        assertThatThrownBy(() -> service.create(request("RX-2026-0100", TODAY, null), PHARMACY_ID))
+                .isInstanceOf(BusinessRuleViolationException.class).hasMessageContaining("No patient found");
+        verify(prescriptionRepository, never()).save(any());
+    }
+
+    @Test
+    void create_forADeactivatedPatient_isRejected() {
+        when(patientClient.find(PATIENT_ID)).thenReturn(Optional.of(new PatientClient.PatientStatus(PATIENT_ID, false)));
+
+        assertThatThrownBy(() -> service.create(request("RX-2026-0100", TODAY, null), PHARMACY_ID))
+                .isInstanceOf(BusinessRuleViolationException.class).hasMessageContaining("not active");
+        verify(prescriptionRepository, never()).save(any());
+    }
+
+    @Test
+    void create_whenPatientServiceIsDown_theErrorGoesUp_andNothingIsSaved() {
+        when(patientClient.find(PATIENT_ID)).thenThrow(new PatientServiceUnavailableException("down"));
+
+        assertThatThrownBy(() -> service.create(request("RX-2026-0100", TODAY, null), PHARMACY_ID))
+                .isInstanceOf(PatientServiceUnavailableException.class);
+        verify(prescriptionRepository, never()).save(any());
+    }
+
     @Test
     void create_writtenInTheFuture_isRejected() {
         assertThatThrownBy(() -> service.create(request("RX-2026-0100", TODAY.plusDays(1), null), PHARMACY_ID))
@@ -672,5 +708,98 @@ class PrescriptionServiceTest {
 
         assertThat(answer.eligible()).isFalse();
         assertThat(answer.reason()).isEqualTo(EligibilityReason.REFILL_ALREADY_REQUESTED);
+    }
+
+    // ------------------------------------------------------------------ upcoming refills (the patient's dashboard)
+
+    private Prescription withDue(String rxNumber, int daysFromToday, int refillsLeft) {
+        Prescription rx = alreadyFilled(refillsLeft);
+        rx.setRxNumber(rxNumber);
+        rx.setNextRefillDueDate(TODAY.plusDays(daysFromToday));
+        return rx;
+    }
+
+    @Test
+    void upcoming_listsOverdueAndDueSoonFirst_withDaysLeftAndAState() {
+        Prescription overdue = withDue("RX-A", -4, 2);
+        Prescription soon = withDue("RX-B", 2, 2);
+        Prescription later = withDue("RX-C", 20, 2);
+        Prescription tooFar = withDue("RX-D", 90, 2);
+        when(prescriptionRepository.findByPatientIdOrderByWrittenDateDesc(PATIENT_ID))
+                .thenReturn(List.of(later, tooFar, soon, overdue));
+
+        List<UpcomingRefillResponse> r = service.upcomingRefills(PATIENT_ID, 30);
+
+        assertThat(r).extracting(UpcomingRefillResponse::rxNumber).containsExactly("RX-A", "RX-B", "RX-C");
+        assertThat(r).extracting(UpcomingRefillResponse::daysLeft).containsExactly(-4, 2, 20);
+        assertThat(r).extracting(UpcomingRefillResponse::state).containsExactly(
+                UpcomingRefillResponse.State.OVERDUE, UpcomingRefillResponse.State.DUE_SOON, UpcomingRefillResponse.State.UPCOMING);
+        assertThat(r.get(1).canRequestRefill()).isTrue();
+        assertThat(r.get(1).refillOpen()).isFalse();
+    }
+
+    @Test
+    void upcoming_aPrescriptionNeverFilled_showsAsAwaitingItsFirstFill_lastInTheList() {
+        Prescription fresh = newPrescription(3);
+        fresh.setRxNumber("RX-NEW");
+        Prescription soon = withDue("RX-B", 5, 2);
+        when(prescriptionRepository.findByPatientIdOrderByWrittenDateDesc(PATIENT_ID)).thenReturn(List.of(fresh, soon));
+
+        List<UpcomingRefillResponse> r = service.upcomingRefills(PATIENT_ID, 30);
+
+        assertThat(r).extracting(UpcomingRefillResponse::rxNumber).containsExactly("RX-B", "RX-NEW");
+        assertThat(r.get(1).state()).isEqualTo(UpcomingRefillResponse.State.AWAITING_FIRST_FILL);
+        assertThat(r.get(1).daysLeft()).isNull();
+        assertThat(r.get(1).canRequestRefill()).isTrue();
+    }
+
+    @Test
+    void upcoming_aRefillThatIsOpen_isMarked_andCannotBeRequestedAgain() {
+        Prescription open = withDue("RX-OPEN", -1, 2);
+        open.setRefillRequestedAt(TODAY.minusDays(1));
+        when(prescriptionRepository.findByPatientIdOrderByWrittenDateDesc(PATIENT_ID)).thenReturn(List.of(open));
+
+        UpcomingRefillResponse r = service.upcomingRefills(PATIENT_ID, 30).get(0);
+
+        assertThat(r.refillOpen()).isTrue();
+        assertThat(r.canRequestRefill()).isFalse();
+        assertThat(r.message()).contains("already requested");
+    }
+
+    @Test
+    void upcoming_noRefillsLeft_saysSo() {
+        Prescription done = withDue("RX-END", 1, 0);
+        when(prescriptionRepository.findByPatientIdOrderByWrittenDateDesc(PATIENT_ID)).thenReturn(List.of(done));
+
+        UpcomingRefillResponse r = service.upcomingRefills(PATIENT_ID, 30).get(0);
+
+        assertThat(r.canRequestRefill()).isFalse();
+        assertThat(r.message()).contains("No refills are left");
+    }
+
+    @Test
+    void upcoming_leavesOutPrescriptionsThatAreNotActive() {
+        Prescription cancelled = withDue("RX-X", 1, 2);
+        cancelled.setStatus(Prescription.Status.CANCELLED);
+        when(prescriptionRepository.findByPatientIdOrderByWrittenDateDesc(PATIENT_ID)).thenReturn(List.of(cancelled));
+
+        assertThat(service.upcomingRefills(PATIENT_ID, 30)).isEmpty();
+    }
+
+    @Test
+    void upcoming_dueSoonMeansThreeDaysOrLess() {
+        when(prescriptionRepository.findByPatientIdOrderByWrittenDateDesc(PATIENT_ID))
+                .thenReturn(List.of(withDue("RX-3", 3, 1), withDue("RX-4", 4, 1), withDue("RX-0", 0, 1)));
+
+        List<UpcomingRefillResponse> r = service.upcomingRefills(PATIENT_ID, 30);
+
+        assertThat(r).extracting(UpcomingRefillResponse::state).containsExactly(
+                UpcomingRefillResponse.State.DUE_SOON, UpcomingRefillResponse.State.DUE_SOON, UpcomingRefillResponse.State.UPCOMING);
+    }
+
+    @Test
+    void upcoming_theDaysWindowMustBeSensible() {
+        assertThatThrownBy(() -> service.upcomingRefills(PATIENT_ID, 0)).isInstanceOf(BusinessRuleViolationException.class);
+        assertThatThrownBy(() -> service.upcomingRefills(PATIENT_ID, 366)).isInstanceOf(BusinessRuleViolationException.class);
     }
 }

@@ -3,6 +3,7 @@ package com.chirag.patientservice.controller;
 import com.chirag.common.security.CommonSecurityAutoConfiguration;
 import com.chirag.common.security.JwtIssuer;
 import com.chirag.common.security.Role;
+import com.chirag.patientservice.dto.request.ChangePasswordRequest;
 import com.chirag.patientservice.dto.request.LoginRequest;
 import com.chirag.patientservice.dto.request.RegisterRequest;
 import com.chirag.patientservice.dto.response.LoginResponse;
@@ -176,5 +177,35 @@ class AuthControllerTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.role").value("PHARMACY"))
                 .andExpect(jsonPath("$.pharmacyId").value(PHARMACY_ID.toString()));
+    }
+
+    // ------------------------------------------------------------------ change password
+
+    @Test
+    void changePassword_needsALogin() throws Exception {
+        mockMvc.perform(post("/api/v1/auth/change-password").contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"currentPassword\":\"Demo@12345\",\"newPassword\":\"Newer@67890\"}"))
+                .andExpect(status().isUnauthorized());
+    }
+
+    @Test
+    void changePassword_aLoggedInPatientGets204_andTheServiceGetsTheUserIdFromTheToken() throws Exception {
+        String token = TestTokens.bearer(jwtIssuer, Role.PATIENT, PATIENT_ID, null);
+
+        mockMvc.perform(post("/api/v1/auth/change-password").header("Authorization", token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"currentPassword\":\"Demo@12345\",\"newPassword\":\"Newer@67890\"}"))
+                .andExpect(status().isNoContent());
+        verify(authService).changePassword(any(UUID.class), any(ChangePasswordRequest.class));
+    }
+
+    @Test
+    void changePassword_aShortNewPasswordIs400() throws Exception {
+        String token = TestTokens.bearer(jwtIssuer, Role.PATIENT, PATIENT_ID, null);
+
+        mockMvc.perform(post("/api/v1/auth/change-password").header("Authorization", token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"currentPassword\":\"Demo@12345\",\"newPassword\":\"short\"}"))
+                .andExpect(status().isBadRequest());
     }
 }

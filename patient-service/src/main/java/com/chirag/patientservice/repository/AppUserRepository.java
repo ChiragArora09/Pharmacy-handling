@@ -10,5 +10,8 @@ public interface AppUserRepository extends JpaRepository<AppUser, UUID> {
 
     Optional<AppUser> findByEmail(String email);
 
+    // The login of a patient. A patient has at most one.
+    Optional<AppUser> findByPatientId(UUID patientId);
+
     boolean existsByEmail(String email);
 }

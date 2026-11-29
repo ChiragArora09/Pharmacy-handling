@@ -156,4 +156,52 @@ class StockServiceTest {
         assertThatThrownBy(() -> service.set(patient, new SetStockRequest(KEY, StockStatus.IN_STOCK, null)))
                 .isInstanceOf(AccessDeniedException.class);
     }
+
+    // ------------------------------------------------------------------ bulk
+
+    @Test
+    void bulk_setsManyDrugs_eachWithItsOwnVersionRule() {
+        String other = "metformin:500mg:tablet";
+        when(client.drugKeyExists(other)).thenReturn(true);
+        when(stock.findByPharmacy_PharmacyIdAndDrugKey(SAI_KRUPA, KEY)).thenReturn(Optional.empty());
+        PharmacyStock existing = PharmacyStock.builder().pharmacy(saiKrupa).drugKey(other).stockStatus(StockStatus.IN_STOCK)
+                .version(4L).updatedAt(NOW.minusDays(1)).build();
+        when(stock.findByPharmacy_PharmacyIdAndDrugKey(SAI_KRUPA, other)).thenReturn(Optional.of(existing));
+
+        List<StockResponse> r = service.setAll(meera, List.of(
+                new SetStockRequest(KEY, StockStatus.LOW, null),
+                new SetStockRequest(other, StockStatus.OUT, 4L)));
+
+        assertThat(r).hasSize(2);
+        assertThat(r.get(0).version()).isEqualTo(0L);
+        assertThat(r.get(1).version()).isEqualTo(5L);
+        assertThat(r.get(1).stockStatus()).isEqualTo(StockStatus.OUT);
+    }
+
+    @Test
+    void bulk_oneBadItemStopsTheRequest_theErrorGoesUp_soTheTransactionRollsBack() {
+        when(stock.findByPharmacy_PharmacyIdAndDrugKey(SAI_KRUPA, KEY)).thenReturn(Optional.empty());
+        when(client.drugKeyExists("made-up:1mg:tablet")).thenReturn(false);
+
+        assertThatThrownBy(() -> service.setAll(meera, List.of(
+                new SetStockRequest(KEY, StockStatus.LOW, null),
+                new SetStockRequest("made-up:1mg:tablet", StockStatus.LOW, null))))
+                .isInstanceOf(BusinessRuleViolationException.class);
+    }
+
+    @Test
+    void bulk_theSameDrugTwice_isRefusedBeforeAnythingIsSaved() {
+        assertThatThrownBy(() -> service.setAll(meera, List.of(
+                new SetStockRequest(KEY, StockStatus.LOW, null),
+                new SetStockRequest(" " + KEY, StockStatus.OUT, null))))
+                .isInstanceOf(BusinessRuleViolationException.class).hasMessageContaining("appears twice");
+        verify(stock, never()).saveAndFlush(any());
+    }
+
+    @Test
+    void bulk_isForPharmaciesOnly() {
+        CurrentUser rohan = new CurrentUser(UUID.randomUUID(), Role.PATIENT, UUID.randomUUID(), null);
+        assertThatThrownBy(() -> service.setAll(rohan, List.of(new SetStockRequest(KEY, StockStatus.LOW, null))))
+                .isInstanceOf(AccessDeniedException.class);
+    }
 }

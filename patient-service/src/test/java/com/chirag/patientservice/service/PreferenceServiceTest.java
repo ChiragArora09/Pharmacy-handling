@@ -122,4 +122,21 @@ class PreferenceServiceTest {
                 .isInstanceOf(ResourceNotFoundException.class);
         verify(preferenceRepository, never()).save(any(NotificationPreference.class));
     }
+
+    // ------------------------------------------------------------------ disable all
+
+    @Test
+    void disableAll_switchesOffTheChannelsThatAreOn_andLeavesTheOthersAlone() {
+        NotificationPreference email = saved(Channel.EMAIL, true, 2);
+        NotificationPreference sms = saved(Channel.SMS, false, 3);
+        when(patientRepository.findById(PATIENT_ID)).thenReturn(Optional.of(patient));
+        when(preferenceRepository.findByPatient_PatientId(PATIENT_ID)).thenReturn(List.of(email, sms));
+
+        service.disableAll(PATIENT_ID);
+
+        assertThat(email.isEnabled()).isFalse();
+        assertThat(email.getReminderDaysBefore()).isEqualTo(2);
+        verify(preferenceRepository).save(email);
+        verify(preferenceRepository, never()).save(sms);
+    }
 }

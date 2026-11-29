@@ -4,9 +4,12 @@ import com.chirag.patientservice.dto.request.UpdatePatientRequest;
 import com.chirag.patientservice.dto.response.ContactResponse;
 import com.chirag.patientservice.dto.response.PatientLookupResponse;
 import com.chirag.patientservice.dto.response.PatientResponse;
+import com.chirag.patientservice.dto.response.PatientStatusResponse;
+import com.chirag.patientservice.entity.AppUser;
 import com.chirag.patientservice.entity.Patient;
 import com.chirag.patientservice.exception.ResourceNotFoundException;
 import com.chirag.patientservice.mapper.PatientMapper;
+import com.chirag.patientservice.repository.AppUserRepository;
 import com.chirag.patientservice.repository.PatientRepository;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
@@ -23,6 +26,7 @@ public class PatientService {
 
     private final PatientRepository patientRepository;
     private final PreferenceService preferenceService;
+    private final AppUserRepository appUserRepository;
 
     public PatientResponse getProfile(UUID patientId) {
         return PatientMapper.toPatientResponse(findPatient(patientId));
@@ -53,7 +57,20 @@ public class PatientService {
                 patient.getLastName(),
                 patient.getEmail(),
                 patient.getPhone(),
+                isActive(patientId),
                 preferenceService.list(patientId));
+    }
+
+    // 404 when there is no such patient. Otherwise whether the account is active.
+    public PatientStatusResponse statusOf(UUID patientId) {
+        findPatient(patientId);
+        return new PatientStatusResponse(patientId, isActive(patientId));
+    }
+
+    // A patient who has a login is active while the login is switched on. A patient record without a login
+    // (some demo patients) counts as active.
+    private boolean isActive(UUID patientId) {
+        return appUserRepository.findByPatientId(patientId).map(AppUser::isActive).orElse(true);
     }
 
     private Patient findPatient(UUID patientId) {

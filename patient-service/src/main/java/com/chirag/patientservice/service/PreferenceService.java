@@ -56,6 +56,18 @@ public class PreferenceService {
         return PatientMapper.toPreferenceResponse(preferenceRepository.save(preference));
     }
 
+    // Switches every saved channel off. Used when a patient deactivates the account.
+    @Transactional
+    public void disableAll(UUID patientId) {
+        requirePatient(patientId);
+        for (NotificationPreference preference : preferenceRepository.findByPatient_PatientId(patientId)) {
+            if (preference.isEnabled()) {
+                preference.setEnabled(false);
+                preferenceRepository.save(preference);
+            }
+        }
+    }
+
     private Patient requirePatient(UUID patientId) {
         return patientRepository.findById(patientId)
                 .orElseThrow(() -> new ResourceNotFoundException("Patient not found: " + patientId));

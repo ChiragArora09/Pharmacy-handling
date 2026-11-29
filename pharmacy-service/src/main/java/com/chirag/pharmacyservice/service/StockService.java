@@ -19,8 +19,10 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Clock;
 import java.time.LocalDateTime;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 
 // What a pharmacy says about its stock: In stock, Low or Out, per drug.
 //
@@ -80,6 +82,19 @@ public class StockService {
         stock.setStockStatus(request.stockStatus());
         stock.setUpdatedAt(now);
         return FillMapper.toResponse(stockRepository.saveAndFlush(stock));
+    }
+
+    // Many drugs in one call: all are saved or none (one transaction). Each item follows the same version rule as set().
+    @Transactional
+    public List<StockResponse> setAll(CurrentUser pharmacy, List<SetStockRequest> items) {
+        requirePharmacy(pharmacy);
+        Set<String> seen = new HashSet<>();
+        for (SetStockRequest item : items) {
+            if (!seen.add(item.drugKey().trim())) {
+                throw new BusinessRuleViolationException("The drug key '" + item.drugKey().trim() + "' appears twice in this request");
+            }
+        }
+        return items.stream().map(item -> set(pharmacy, item)).toList();
     }
 
     private static void requirePharmacy(CurrentUser user) {

@@ -37,7 +37,14 @@ planned to replace the direct calls.
 - **Resilience.** pharmacy-service calls prescription-service through a circuit breaker; when it is down
   the caller gets a clear 503 and nothing is half-saved. A scheduled job fails fills that sit untouched
   for 14 days and resumes reminders.
-- **Stock.** Pharmacies set each medicine to In stock, Low or Out, with a version check.
+- **Cancel.** A patient can cancel a refill request until the pharmacy starts it; reminders resume.
+- **Stock.** Pharmacies set each medicine to In stock, Low or Out, with a version check, one drug or up to 50 at once (all or nothing).
+- **Pharmacy directory.** List and search pharmacies by city, name or PIN code, see weekly hours and "open now" (worked out in the pharmacy's own time zone), or find the nearest ones to a latitude and longitude.
+- **Patient dashboard data.** "Upcoming refills": each active prescription with days left, a state (overdue, due soon, upcoming, awaiting first fill) and whether a refill can be requested now.
+- **Accounts.** Change password, update or remove an insurance policy, deactivate an account (the patient's reminders stop too), a queue summary by status for each pharmacy.
+- **Renewals.** When a prescription has no refills left or has expired, the patient asks for a renewal. The pharmacy that holds it approves (a new prescription is written, copied from the old one) or declines with a reason. One pending request per prescription, enforced by a database index.
+- **Service-to-service check.** Before a prescription is written, prescription-service asks patient-service whether the patient exists and is active, through a circuit breaker (503 and nothing saved when patient-service is down).
+- **Pharmacy numbers.** Fills requested, picked up, failed and cancelled per day, with average hours to ready and to pickup; fills can be filtered by prescription.
 
 ## Run it locally
 

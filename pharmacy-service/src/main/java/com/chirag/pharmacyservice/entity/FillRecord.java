@@ -76,6 +76,6 @@ public class FillRecord {
     private LocalDateTime updatedAt;
 
     public enum FillStatus {
-        PENDING, IN_PROGRESS, READY_FOR_PICKUP, PICKED_UP, OUT_OF_STOCK, FAILED
+        PENDING, IN_PROGRESS, READY_FOR_PICKUP, PICKED_UP, OUT_OF_STOCK, FAILED, CANCELLED
     }
 }

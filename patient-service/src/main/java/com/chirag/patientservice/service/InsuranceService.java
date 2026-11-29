@@ -43,6 +43,17 @@ public class InsuranceService {
         return PatientMapper.toInsuranceResponse(plan);
     }
 
+    // Replaces the three fields of a policy. A policy of another patient is "not found".
+    @Transactional
+    public InsuranceResponse update(UUID patientId, Long planId, AddInsuranceRequest request) {
+        InsurancePlan plan = insurancePlanRepository.findByIdAndPatient_PatientId(planId, patientId)
+                .orElseThrow(() -> new ResourceNotFoundException("Insurance policy not found: " + planId));
+        plan.setInsurerName(request.insurerName().trim());
+        plan.setPolicyNumber(request.policyNumber().trim());
+        plan.setEffectiveDate(request.effectiveDate());
+        return PatientMapper.toInsuranceResponse(insurancePlanRepository.save(plan));
+    }
+
     // A policy that belongs to another patient is "not found", the same as one that does not exist.
     @Transactional
     public void delete(UUID patientId, Long planId) {

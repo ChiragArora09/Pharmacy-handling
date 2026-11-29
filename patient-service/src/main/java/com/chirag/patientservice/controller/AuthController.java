@@ -1,6 +1,7 @@
 package com.chirag.patientservice.controller;
 
 import com.chirag.common.security.CurrentUser;
+import com.chirag.patientservice.dto.request.ChangePasswordRequest;
 import com.chirag.patientservice.dto.request.LoginRequest;
 import com.chirag.patientservice.dto.request.RegisterRequest;
 import com.chirag.patientservice.dto.response.LoginResponse;
@@ -18,6 +19,7 @@ import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 
 @Tag(name = "Login", description = "Register a patient and log in. The login answer holds the token for every other call.")
@@ -44,6 +46,15 @@ public class AuthController {
     @PostMapping("/login")
     public LoginResponse login(@Valid @RequestBody LoginRequest request) {
         return authService.login(request);
+    }
+
+    @Operation(summary = "Change my password",
+            description = "Any logged-in person, for their own login. Send the current password and a new one (8 to 72 characters, different). "
+                    + "400 when the current password is wrong. A token you already have keeps working until it expires.")
+    @PostMapping("/change-password")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    public void changePassword(@Valid @RequestBody ChangePasswordRequest request) {
+        authService.changePassword(CurrentUser.current().userId(), request);
     }
 
     @Operation(summary = "Who am I?",

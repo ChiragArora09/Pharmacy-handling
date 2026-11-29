@@ -6,6 +6,8 @@ import com.chirag.pharmacyservice.client.PrescriptionClient;
 import com.chirag.pharmacyservice.dto.request.StatusChangeRequest;
 import com.chirag.pharmacyservice.dto.response.FillHistoryResponse;
 import com.chirag.pharmacyservice.dto.response.FillResponse;
+import com.chirag.pharmacyservice.dto.response.FillStatsResponse;
+import com.chirag.pharmacyservice.dto.response.FillSummaryResponse;
 import com.chirag.pharmacyservice.entity.FillRecord;
 import com.chirag.pharmacyservice.entity.FillRecord.FillStatus;
 import com.chirag.pharmacyservice.entity.FillStatusHistory;
@@ -25,8 +27,12 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Clock;
 import java.time.LocalDate;
+import java.time.Duration;
 import java.time.LocalDateTime;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
+import java.util.TreeMap;
 import java.util.UUID;
 
 // The life of a fill: request, status moves, history.
@@ -37,7 +43,7 @@ import java.util.UUID;
 //   One open.   The database allows one open fill per prescription (unique index), as a safety net.
 //   Moves.      Only the moves in FillStatusRules. Every move needs the version the caller saw (stale = 409)
 //               and writes one history row.
-//   Side effects. PICKED_UP tells prescription-service to record the fill; FAILED lets reminders resume.
+//   Side effects. PICKED_UP tells prescription-service to record the fill; FAILED or CANCELLED lets reminders resume.
 //               They run inside the same transaction: if the call fails, the move is rolled back too.
 @Service
 @Transactional(readOnly = true)
@@ -153,6 +159,14 @@ public class FillService {
     // ------------------------------------------------------------------ reading
 
     public List<FillResponse> list(CurrentUser user, FillStatus status) {
+        return list(user, status, null);
+    }
+
+    // prescriptionId is optional: only the fills of that prescription (still only the ones the caller may see).
+    public List<FillResponse> list(CurrentUser user, FillStatus status, UUID prescriptionId) {
+        if (prescriptionId != null) {
+            return listForPrescription(user, status, prescriptionId);
+        }
         List<FillRecord> fills;
         if (user.isPatient()) {
             fills = fillRepository.findTop100ByPatientIdOrderByRequestedAtDescFillRecordIdDesc(user.patientId());
@@ -167,6 +181,18 @@ public class FillService {
             throw new AccessDeniedException("Only a patient or a pharmacy can list fills.");
         }
         return fills.stream().map(FillMapper::toResponse).toList();
+    }
+
+    private List<FillResponse> listForPrescription(CurrentUser user, FillStatus status, UUID prescriptionId) {
+        if (!user.isPatient() && !user.isPharmacy()) {
+            throw new AccessDeniedException("Only a patient or a pharmacy can list fills.");
+        }
+        return fillRepository.findTop100ByPrescriptionIdOrderByRequestedAtDescFillRecordIdDesc(prescriptionId).stream()
+                .filter(f -> user.isPatient() ? user.ownsPatient(f.getPatientId())
+                        : user.ownsPharmacy(f.getPharmacy().getPharmacyId()))
+                .filter(f -> status == null || f.getFillStatus() == status)
+                .map(FillMapper::toResponse)
+                .toList();
     }
 
     public FillResponse get(CurrentUser user, UUID fillId) {
@@ -220,10 +246,114 @@ public class FillService {
         if (to == FillStatus.PICKED_UP) {
             // The next due date becomes the pickup date plus the days supply (prescription-service does the sum).
             prescriptionClient.recordFill(fill.getPrescriptionId(), LocalDate.now(clock));
-        } else if (to == FillStatus.FAILED) {
+        } else if (to == FillStatus.FAILED || to == FillStatus.CANCELLED) {
             prescriptionClient.resumeReminders(fill.getPrescriptionId());
         }
         return FillMapper.toResponse(fill);
+    }
+
+    // A patient takes back a refill request. Only while the pharmacy has not started (PENDING) or is waiting
+    // for stock (OUT_OF_STOCK). Reminders resume, so the patient is reminded again when it is due.
+    @Transactional
+    public FillResponse cancel(CurrentUser patient, UUID fillId) {
+        if (!patient.isPatient()) {
+            throw new AccessDeniedException("Only a patient can cancel their own refill request.");
+        }
+        FillRecord fill = findFill(fillId);
+        if (!patient.patientId().equals(fill.getPatientId())) {
+            throw new AccessDeniedException("You are not allowed to do this.");
+        }
+        FillStatus from = fill.getFillStatus();
+        FillStatusRules.requireAllowed(from, FillStatus.CANCELLED);
+
+        String note = "Cancelled by the patient";
+        fill.setFillStatus(FillStatus.CANCELLED);
+        fill.setNotes(note);
+        fillRepository.saveAndFlush(fill);
+        addHistory(fill, from, FillStatus.CANCELLED, changedBy(patient), note);
+        prescriptionClient.resumeReminders(fill.getPrescriptionId());
+        return FillMapper.toResponse(fill);
+    }
+
+    // The pharmacy's queue in numbers.
+    public FillSummaryResponse summary(CurrentUser pharmacy) {
+        if (!pharmacy.isPharmacy()) {
+            throw new AccessDeniedException("Only a pharmacy can see its queue summary.");
+        }
+        UUID id = pharmacy.pharmacyId();
+        long pending = count(id, FillStatus.PENDING);
+        long inProgress = count(id, FillStatus.IN_PROGRESS);
+        long ready = count(id, FillStatus.READY_FOR_PICKUP);
+        long outOfStock = count(id, FillStatus.OUT_OF_STOCK);
+        return new FillSummaryResponse(pending, inProgress, ready, outOfStock,
+                count(id, FillStatus.PICKED_UP), count(id, FillStatus.FAILED), count(id, FillStatus.CANCELLED),
+                pending + inProgress + ready + outOfStock);
+    }
+
+    static final int MAX_STATS_DAYS = 31;
+    static final int DEFAULT_STATS_DAYS = 7;
+
+    // Numbers per day for the pharmacy's own fills. Without dates: the last 7 days, today included.
+    // At most 31 days. Counted in Java from the fills of the range, which is small for one pharmacy.
+    public FillStatsResponse stats(CurrentUser pharmacy, LocalDate from, LocalDate to) {
+        if (!pharmacy.isPharmacy()) {
+            throw new AccessDeniedException("Only a pharmacy can see its daily numbers.");
+        }
+        LocalDate end = to != null ? to : LocalDate.now(clock);
+        LocalDate start = from != null ? from : end.minusDays(DEFAULT_STATS_DAYS - 1L);
+        if (start.isAfter(end)) {
+            throw new BusinessRuleViolationException("'from' must not be after 'to'");
+        }
+        if (Duration.between(start.atStartOfDay(), end.plusDays(1).atStartOfDay()).toDays() > MAX_STATS_DAYS) {
+            throw new BusinessRuleViolationException("Ask for at most " + MAX_STATS_DAYS + " days at a time");
+        }
+        List<FillRecord> fills = fillRepository.findByPharmacy_PharmacyIdAndRequestedAtGreaterThanEqualAndRequestedAtLessThan(
+                pharmacy.pharmacyId(), start.atStartOfDay(), end.plusDays(1).atStartOfDay());
+
+        Map<LocalDate, long[]> perDay = new TreeMap<>();   // requested, pickedUp, failed, cancelled
+        for (LocalDate d = start; !d.isAfter(end); d = d.plusDays(1)) {
+            perDay.put(d, new long[4]);
+        }
+        List<Double> toReady = new ArrayList<>();
+        List<Double> toPickup = new ArrayList<>();
+        for (FillRecord f : fills) {
+            long[] row = perDay.get(f.getRequestedAt().toLocalDate());
+            row[0]++;
+            if (f.getFillStatus() == FillStatus.PICKED_UP) row[1]++;
+            if (f.getFillStatus() == FillStatus.FAILED) row[2]++;
+            if (f.getFillStatus() == FillStatus.CANCELLED) row[3]++;
+            if (f.getFilledAt() != null) toReady.add(hours(f.getRequestedAt(), f.getFilledAt()));
+            if (f.getPickedUpAt() != null) toPickup.add(hours(f.getRequestedAt(), f.getPickedUpAt()));
+        }
+        List<FillStatsResponse.Day> days = new ArrayList<>();
+        long requested = 0, pickedUp = 0, failed = 0, cancelled = 0;
+        for (Map.Entry<LocalDate, long[]> e : perDay.entrySet()) {
+            long[] r = e.getValue();
+            days.add(new FillStatsResponse.Day(e.getKey(), r[0], r[1], r[2], r[3]));
+            requested += r[0];
+            pickedUp += r[1];
+            failed += r[2];
+            cancelled += r[3];
+        }
+        return new FillStatsResponse(start, end, requested, pickedUp, failed, cancelled,
+                average(toReady), average(toPickup), days);
+    }
+
+    private static double hours(LocalDateTime from, LocalDateTime to) {
+        return Duration.between(from, to).toMinutes() / 60.0;
+    }
+
+    // One decimal; null when there is nothing to average.
+    private static Double average(List<Double> values) {
+        if (values.isEmpty()) {
+            return null;
+        }
+        double avg = values.stream().mapToDouble(Double::doubleValue).average().orElse(0);
+        return Math.round(avg * 10) / 10.0;
+    }
+
+    private long count(UUID pharmacyId, FillStatus status) {
+        return fillRepository.countByPharmacy_PharmacyIdAndFillStatus(pharmacyId, status);
     }
 
     // ------------------------------------------------------------------ the stale-fill job

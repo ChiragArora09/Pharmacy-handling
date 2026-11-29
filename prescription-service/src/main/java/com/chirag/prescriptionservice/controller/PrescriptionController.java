@@ -8,6 +8,7 @@ import com.chirag.prescriptionservice.dto.response.HousekeepingResult;
 import com.chirag.prescriptionservice.dto.response.PageResponse;
 import com.chirag.prescriptionservice.dto.response.PrescriptionResponse;
 import com.chirag.prescriptionservice.dto.response.RefillEligibilityResponse;
+import com.chirag.prescriptionservice.dto.response.UpcomingRefillResponse;
 import com.chirag.prescriptionservice.security.PrescriptionAccess;
 import com.chirag.prescriptionservice.service.PrescriptionService;
 import io.swagger.v3.oas.annotations.Operation;
@@ -96,6 +97,18 @@ public class PrescriptionController {
             @Parameter(description = "Page size, 1 to 100")
             @RequestParam(value = "size", defaultValue = "50") int size) {
         return prescriptionService.findDue(from, to, page, size);
+    }
+
+    @Operation(summary = "My upcoming refills",
+            description = "Patient login only: your own active prescriptions that are overdue, due within the next 'days' days "
+                    + "(default 30), or waiting for their first fill. Earliest first. Each card has daysLeft, a state "
+                    + "(OVERDUE, DUE_SOON, UPCOMING, AWAITING_FIRST_FILL), whether a refill is open, and whether you can request one now.")
+    @PreAuthorize("hasRole('PATIENT')")
+    @GetMapping("/upcoming")
+    public List<UpcomingRefillResponse> upcoming(
+            @Parameter(description = "Look this many days ahead, 1 to 365")
+            @RequestParam(value = "days", defaultValue = "30") int days) {
+        return prescriptionService.upcomingRefills(CurrentUser.current().patientId(), days);
     }
 
     @Operation(summary = "Can this prescription be filled now?",

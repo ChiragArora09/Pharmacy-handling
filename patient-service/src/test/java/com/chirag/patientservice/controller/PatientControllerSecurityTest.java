@@ -4,11 +4,14 @@ import com.chirag.common.security.CommonSecurityAutoConfiguration;
 import com.chirag.common.security.JwtIssuer;
 import com.chirag.common.security.Role;
 import com.chirag.patientservice.dto.response.ContactResponse;
+import com.chirag.patientservice.dto.request.AddInsuranceRequest;
 import com.chirag.patientservice.dto.response.InsuranceResponse;
+import com.chirag.patientservice.dto.response.PatientStatusResponse;
 import com.chirag.patientservice.dto.response.PatientLookupResponse;
 import com.chirag.patientservice.dto.response.PatientResponse;
 import com.chirag.patientservice.dto.response.PreferenceResponse;
 import com.chirag.patientservice.entity.NotificationPreference.Channel;
+import com.chirag.patientservice.service.AccountService;
 import com.chirag.patientservice.service.InsuranceService;
 import com.chirag.patientservice.service.PatientService;
 import com.chirag.patientservice.service.PreferenceService;
@@ -62,6 +65,9 @@ class PatientControllerSecurityTest {
 
     @MockBean
     private InsuranceService insuranceService;
+
+    @MockBean
+    private AccountService accountService;
 
     private String patientToken(UUID patientId) {
         return TestTokens.bearer(jwtIssuer, Role.PATIENT, patientId, null);
@@ -223,7 +229,7 @@ class PatientControllerSecurityTest {
     // ------------------------------------------------------------------ internal: for other services
 
     private ContactResponse contact() {
-        return new ContactResponse(ROHAN, "Rohan", "Mehta", "rohan.mehta@demo.test", "+91 98765 43210",
+        return new ContactResponse(ROHAN, "Rohan", "Mehta", "rohan.mehta@demo.test", "+91 98765 43210", true,
                 List.of(new PreferenceResponse(Channel.EMAIL, true, 2)));
     }
 
@@ -263,5 +269,50 @@ class PatientControllerSecurityTest {
     @Test
     void internalContact_withoutAToken_answers401() throws Exception {
         mockMvc.perform(get("/internal/patients/" + ROHAN + "/contact")).andExpect(status().isUnauthorized());
+    }
+
+    @Test
+    void insuranceUpdate_ownPolicy_answers200_anotherPatientAnswers403() throws Exception {
+        String body = "{\"insurerName\":\"HDFC ERGO\",\"policyNumber\":\"P/1/2\",\"effectiveDate\":\"2026-05-01\"}";
+        when(insuranceService.update(eq(ROHAN), eq(5L), any(AddInsuranceRequest.class)))
+                .thenReturn(new InsuranceResponse(5L, "HDFC ERGO", "P/1/2", LocalDate.of(2026, 5, 1)));
+
+        mockMvc.perform(put("/api/v1/patients/" + ROHAN + "/insurance/5").header("Authorization", patientToken(ROHAN))
+                        .contentType(MediaType.APPLICATION_JSON).content(body))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.insurerName").value("HDFC ERGO"));
+        mockMvc.perform(put("/api/v1/patients/" + ROHAN + "/insurance/5").header("Authorization", patientToken(PRIYA))
+                        .contentType(MediaType.APPLICATION_JSON).content(body))
+                .andExpect(status().isForbidden());
+        mockMvc.perform(put("/api/v1/patients/" + ROHAN + "/insurance/5").header("Authorization", pharmacyToken())
+                        .contentType(MediaType.APPLICATION_JSON).content(body))
+                .andExpect(status().isForbidden());
+    }
+
+    @Test
+    void deactivate_ownAccount_answers204_anotherPatientOrAPharmacyAnswers403() throws Exception {
+        String body = "{\"password\":\"Demo@12345\"}";
+
+        mockMvc.perform(post("/api/v1/patients/" + ROHAN + "/deactivate").header("Authorization", patientToken(ROHAN))
+                .contentType(MediaType.APPLICATION_JSON).content(body)).andExpect(status().isNoContent());
+        verify(accountService).deactivate(ROHAN, "Demo@12345");
+        mockMvc.perform(post("/api/v1/patients/" + ROHAN + "/deactivate").header("Authorization", patientToken(PRIYA))
+                .contentType(MediaType.APPLICATION_JSON).content(body)).andExpect(status().isForbidden());
+        mockMvc.perform(post("/api/v1/patients/" + ROHAN + "/deactivate").header("Authorization", pharmacyToken())
+                .contentType(MediaType.APPLICATION_JSON).content(body)).andExpect(status().isForbidden());
+        mockMvc.perform(post("/api/v1/patients/" + ROHAN + "/deactivate").header("Authorization", patientToken(ROHAN))
+                .contentType(MediaType.APPLICATION_JSON).content("{}")).andExpect(status().isBadRequest());
+    }
+
+    @Test
+    void internalStatus_isForServicesAndAdmin_notForPatientsOrPharmacies() throws Exception {
+        when(patientService.statusOf(ROHAN)).thenReturn(new PatientStatusResponse(ROHAN, true));
+
+        mockMvc.perform(get("/internal/patients/" + ROHAN + "/status").header("Authorization", TestTokens.bearer(jwtIssuer, Role.SERVICE, null, null)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.active").value(true));
+        mockMvc.perform(get("/internal/patients/" + ROHAN + "/status").header("Authorization", patientToken(ROHAN)))
+                .andExpect(status().isForbidden());
+        mockMvc.perform(get("/internal/patients/" + ROHAN + "/status").header("Authorization", pharmacyToken()))
+                .andExpect(status().isForbidden());
+        mockMvc.perform(get("/internal/patients/" + ROHAN + "/status")).andExpect(status().isUnauthorized());
     }
 }

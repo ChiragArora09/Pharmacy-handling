@@ -4,6 +4,8 @@ import com.chirag.common.security.CommonSecurityAutoConfiguration;
 import com.chirag.common.security.JwtIssuer;
 import com.chirag.common.security.Role;
 import com.chirag.pharmacyservice.dto.response.FillResponse;
+import com.chirag.pharmacyservice.dto.response.FillStatsResponse;
+import com.chirag.pharmacyservice.dto.response.FillSummaryResponse;
 import com.chirag.pharmacyservice.dto.response.MaintenanceResult;
 import com.chirag.pharmacyservice.dto.response.StockResponse;
 import com.chirag.pharmacyservice.entity.FillRecord.FillStatus;
@@ -13,6 +15,7 @@ import com.chirag.pharmacyservice.exception.ConflictException;
 import com.chirag.pharmacyservice.exception.PrescriptionServiceUnavailableException;
 import com.chirag.pharmacyservice.job.StaleFillJob;
 import com.chirag.pharmacyservice.service.FillService;
+import com.chirag.pharmacyservice.service.PharmacyService;
 import com.chirag.pharmacyservice.service.StockService;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -24,6 +27,7 @@ import org.springframework.security.access.AccessDeniedException;
 import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.web.servlet.MockMvc;
 
+import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.UUID;
@@ -43,7 +47,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 // Who may call what, with real tokens and the real security filter chain. The services are mocks:
 // whose-data checks are tested in FillServiceTest and FillAccessTest, so here a service that "refuses"
 // just throws what the real one would throw.
-@WebMvcTest({FillController.class, StockController.class})
+@WebMvcTest({FillController.class, StockController.class, PharmacyController.class})
 @Import(CommonSecurityAutoConfiguration.class)
 @TestPropertySource(properties = "app.security.jwt.secret=" + TestTokens.SECRET)
 class PharmacyControllerSecurityTest {
@@ -67,6 +71,8 @@ class PharmacyControllerSecurityTest {
     private StaleFillJob staleFillJob;
     @MockBean
     private StockService stockService;
+    @MockBean
+    private PharmacyService pharmacyService;
 
     private String patient() {
         return TestTokens.bearer(issuer, Role.PATIENT, ROHAN, null);
@@ -262,5 +268,77 @@ class PharmacyControllerSecurityTest {
                 .contentType(MediaType.APPLICATION_JSON).content("{\"stockStatus\":\"LOW\"}")).andExpect(status().isBadRequest());
         mockMvc.perform(put("/api/v1/stock").header("Authorization", pharmacy())
                 .contentType(MediaType.APPLICATION_JSON).content("{\"drugKey\":\"x:1mg:tablet\",\"stockStatus\":\"PLENTY\"}")).andExpect(status().isBadRequest());
+    }
+
+    // ------------------------------------------------------------------ cancel, summary, bulk stock, directory
+
+    @Test
+    void cancel_isForPatientsOnly() throws Exception {
+        for (String token : new String[]{pharmacy(), admin(), service()}) {
+            mockMvc.perform(post("/api/v1/fills/" + FILL + "/cancel").header("Authorization", token)).andExpect(status().isForbidden());
+        }
+        verify(fillService, never()).cancel(any(), any());
+    }
+
+    @Test
+    void cancel_aPatientGets200() throws Exception {
+        when(fillService.cancel(any(), eq(FILL))).thenReturn(sampleFill(FillStatus.CANCELLED));
+
+        mockMvc.perform(post("/api/v1/fills/" + FILL + "/cancel").header("Authorization", patient()))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.fillStatus").value("CANCELLED"));
+    }
+
+    @Test
+    void summary_isForPharmaciesOnly() throws Exception {
+        when(fillService.summary(any())).thenReturn(new FillSummaryResponse(1, 2, 3, 4, 5, 6, 7, 10));
+
+        mockMvc.perform(get("/api/v1/fills/summary").header("Authorization", pharmacy()))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.open").value(10));
+        mockMvc.perform(get("/api/v1/fills/summary").header("Authorization", patient())).andExpect(status().isForbidden());
+        mockMvc.perform(get("/api/v1/fills/summary")).andExpect(status().isUnauthorized());
+    }
+
+    @Test
+    void stats_isForPharmaciesOnly_andABadDateIs400() throws Exception {
+        when(fillService.stats(any(), any(), any())).thenReturn(new FillStatsResponse(
+                LocalDate.of(2026, 11, 21), LocalDate.of(2026, 11, 27), 4, 1, 1, 1, 3.0, 6.0, List.of()));
+
+        mockMvc.perform(get("/api/v1/fills/stats").header("Authorization", pharmacy()))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.requested").value(4));
+        mockMvc.perform(get("/api/v1/fills/stats?from=2026-11-01&to=2026-11-07").header("Authorization", pharmacy()))
+                .andExpect(status().isOk());
+        mockMvc.perform(get("/api/v1/fills/stats?from=yesterday").header("Authorization", pharmacy()))
+                .andExpect(status().isBadRequest());
+        mockMvc.perform(get("/api/v1/fills/stats").header("Authorization", patient())).andExpect(status().isForbidden());
+        mockMvc.perform(get("/api/v1/fills/stats")).andExpect(status().isUnauthorized());
+    }
+
+    @Test
+    void listByPrescription_passesTheFilterOn() throws Exception {
+        mockMvc.perform(get("/api/v1/fills?prescriptionId=b0000000-0000-4000-8000-000000000001")
+                        .header("Authorization", patient()))
+                .andExpect(status().isOk());
+        mockMvc.perform(get("/api/v1/fills?prescriptionId=not-a-uuid").header("Authorization", patient()))
+                .andExpect(status().isBadRequest());
+    }
+
+    @Test
+    void bulkStock_isForPharmaciesOnly_andAnEmptyListIs400() throws Exception {
+        String body = "{\"items\":[" + STOCK + "]}";
+        mockMvc.perform(put("/api/v1/stock/bulk").header("Authorization", patient())
+                .contentType(MediaType.APPLICATION_JSON).content(body)).andExpect(status().isForbidden());
+        mockMvc.perform(put("/api/v1/stock/bulk").header("Authorization", pharmacy())
+                .contentType(MediaType.APPLICATION_JSON).content("{\"items\":[]}")).andExpect(status().isBadRequest());
+    }
+
+    @Test
+    void theDirectory_needsALogin_butAnyRoleMayLook() throws Exception {
+        when(pharmacyService.list(any(), any())).thenReturn(List.of());
+
+        mockMvc.perform(get("/api/v1/pharmacies")).andExpect(status().isUnauthorized());
+        mockMvc.perform(get("/api/v1/pharmacies").header("Authorization", patient())).andExpect(status().isOk());
+        mockMvc.perform(get("/api/v1/pharmacies").header("Authorization", pharmacy())).andExpect(status().isOk());
+        mockMvc.perform(get("/api/v1/pharmacies/nearby").param("latitude", "19.05").param("longitude", "72.83")
+                .header("Authorization", patient())).andExpect(status().isOk());
     }
 }

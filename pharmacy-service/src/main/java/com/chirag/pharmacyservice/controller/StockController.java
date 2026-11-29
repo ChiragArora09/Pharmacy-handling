@@ -1,6 +1,7 @@
 package com.chirag.pharmacyservice.controller;
 
 import com.chirag.common.security.CurrentUser;
+import com.chirag.pharmacyservice.dto.request.BulkStockRequest;
 import com.chirag.pharmacyservice.dto.request.SetStockRequest;
 import com.chirag.pharmacyservice.dto.response.StockResponse;
 import com.chirag.pharmacyservice.service.StockService;
@@ -40,5 +41,14 @@ public class StockController {
     @PutMapping
     public StockResponse set(@Valid @RequestBody SetStockRequest request) {
         return stockService.set(CurrentUser.current(), request);
+    }
+
+    @Operation(summary = "Set the stock status of many drugs at once",
+            description = "Pharmacy login only. Up to 50 items, each like the single call. All are saved or none: "
+                    + "one bad item (unknown drug key, stale version) cancels the whole request.")
+    @PreAuthorize("hasRole('PHARMACY')")
+    @PutMapping("/bulk")
+    public List<StockResponse> setBulk(@Valid @RequestBody BulkStockRequest request) {
+        return stockService.setAll(CurrentUser.current(), request.items());
     }
 }

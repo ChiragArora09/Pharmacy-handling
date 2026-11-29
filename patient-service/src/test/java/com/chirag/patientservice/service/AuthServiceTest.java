@@ -2,6 +2,7 @@ package com.chirag.patientservice.service;
 
 import com.chirag.common.security.JwtIssuer;
 import com.chirag.common.security.Role;
+import com.chirag.patientservice.dto.request.ChangePasswordRequest;
 import com.chirag.patientservice.dto.request.LoginRequest;
 import com.chirag.patientservice.dto.request.RegisterRequest;
 import com.chirag.patientservice.dto.response.LoginResponse;
@@ -277,5 +278,65 @@ class AuthServiceTest {
         assertThatThrownBy(() -> service.login(new LoginRequest("rohan.mehta@demo.test", "a".repeat(73))))
                 .isInstanceOf(InvalidCredentialsException.class);
         verify(appUserRepository, never()).findByEmail(anyString());
+    }
+
+    // ------------------------------------------------------------------ change password
+
+    private AppUser userWithDemoPassword() {
+        return AppUser.builder().userId(USER_ID).email("rohan.mehta@demo.test").passwordHash(DEMO_HASH)
+                .role(AppUser.Role.PATIENT).patientId(PATIENT_ID).active(true).build();
+    }
+
+    @Test
+    void changePassword_savesAHashOfTheNewPassword_thatLogsInAfterwards() {
+        AppUser user = userWithDemoPassword();
+        when(appUserRepository.findById(USER_ID)).thenReturn(Optional.of(user));
+
+        service.changePassword(USER_ID, new ChangePasswordRequest("Demo@12345", "Newer@67890"));
+
+        assertThat(user.getPasswordHash()).isNotEqualTo(DEMO_HASH);
+        assertThat(encoder.matches("Newer@67890", user.getPasswordHash())).isTrue();
+        assertThat(encoder.matches("Demo@12345", user.getPasswordHash())).isFalse();
+        verify(appUserRepository).save(user);
+    }
+
+    @Test
+    void changePassword_aWrongCurrentPassword_isRefused_andNothingChanges() {
+        AppUser user = userWithDemoPassword();
+        when(appUserRepository.findById(USER_ID)).thenReturn(Optional.of(user));
+
+        assertThatThrownBy(() -> service.changePassword(USER_ID, new ChangePasswordRequest("Wrong@12345", "Newer@67890")))
+                .isInstanceOf(BusinessRuleViolationException.class).hasMessageContaining("current password");
+        assertThat(user.getPasswordHash()).isEqualTo(DEMO_HASH);
+        verify(appUserRepository, never()).save(any(AppUser.class));
+    }
+
+    @Test
+    void changePassword_theSamePasswordAgain_isRefused() {
+        when(appUserRepository.findById(USER_ID)).thenReturn(Optional.of(userWithDemoPassword()));
+
+        assertThatThrownBy(() -> service.changePassword(USER_ID, new ChangePasswordRequest("Demo@12345", "Demo@12345")))
+                .isInstanceOf(BusinessRuleViolationException.class).hasMessageContaining("different");
+    }
+
+    @Test
+    void changePassword_aPasswordLongerThan72Bytes_isRefused() {
+        String tooLong = "a".repeat(73);
+
+        assertThatThrownBy(() -> service.changePassword(USER_ID, new ChangePasswordRequest("Demo@12345", tooLong)))
+                .isInstanceOf(BusinessRuleViolationException.class).hasMessageContaining("72");
+        verify(appUserRepository, never()).save(any(AppUser.class));
+    }
+
+    @Test
+    void changePassword_forAnUnknownOrSwitchedOffLogin_saysInvalidCredentials() {
+        AppUser off = userWithDemoPassword();
+        off.setActive(false);
+        when(appUserRepository.findById(USER_ID)).thenReturn(Optional.of(off));
+
+        assertThatThrownBy(() -> service.changePassword(USER_ID, new ChangePasswordRequest("Demo@12345", "Newer@67890")))
+                .isInstanceOf(InvalidCredentialsException.class);
+        assertThatThrownBy(() -> service.changePassword(UUID.randomUUID(), new ChangePasswordRequest("Demo@12345", "Newer@67890")))
+                .isInstanceOf(InvalidCredentialsException.class);
     }
 }

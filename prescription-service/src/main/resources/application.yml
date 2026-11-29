@@ -28,3 +28,10 @@ app:
     jwt:
       # Comes from the JWT_SECRET environment variable. It must be the same text in every service.
       secret: ${JWT_SECRET:}
+  clients:
+    patient-service:
+      base-url: http://localhost:8081
+      connect-timeout-ms: 2000
+      read-timeout-ms: 3000
+      failure-threshold: 3
+      open-seconds: 30

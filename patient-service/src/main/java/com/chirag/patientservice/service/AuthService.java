@@ -2,6 +2,7 @@ package com.chirag.patientservice.service;
 
 import com.chirag.common.security.JwtIssuer;
 import com.chirag.common.security.Role;
+import com.chirag.patientservice.dto.request.ChangePasswordRequest;
 import com.chirag.patientservice.dto.request.LoginRequest;
 import com.chirag.patientservice.dto.request.RegisterRequest;
 import com.chirag.patientservice.dto.response.LoginResponse;
@@ -24,6 +25,7 @@ import org.springframework.transaction.annotation.Transactional;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.Optional;
+import java.util.UUID;
 
 // Register a patient and log in. A login gives back a signed token that carries the role and the
 // patient or pharmacy id, so no other service has to ask patient-service who the caller is.
@@ -117,6 +119,26 @@ public class AuthService {
         return new LoginResponse(
                 token.value(), "Bearer", tokenLifetime.toSeconds(),
                 user.getUserId(), role, user.getPatientId(), user.getPharmacyId());
+    }
+
+    // A logged-in person (patient or pharmacy) changes their own password. The current one must be right.
+    // A token made before the change stays valid until it expires (60 minutes by default).
+    @Transactional
+    public void changePassword(UUID userId, ChangePasswordRequest request) {
+        if (tooLong(request.newPassword())) {
+            throw new BusinessRuleViolationException("The password is too long: 72 bytes at most");
+        }
+        AppUser user = appUserRepository.findById(userId)
+                .filter(AppUser::isActive)
+                .orElseThrow(InvalidCredentialsException::new);
+        if (tooLong(request.currentPassword()) || !passwordEncoder.matches(request.currentPassword(), user.getPasswordHash())) {
+            throw new BusinessRuleViolationException("The current password is not correct");
+        }
+        if (request.currentPassword().equals(request.newPassword())) {
+            throw new BusinessRuleViolationException("The new password must be different from the current one");
+        }
+        user.setPasswordHash(passwordEncoder.encode(request.newPassword()));
+        appUserRepository.save(user);
     }
 
     private static boolean tooLong(String password) {

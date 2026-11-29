@@ -8,8 +8,8 @@
 SELECT check_name, found, expected, IF(found = expected, 'OK', 'WRONG') AS result
 FROM (
     SELECT 'patient_db: migrations applied' AS check_name, (SELECT COUNT(*) FROM patient_db.flyway_schema_history WHERE success = 1) AS found, 4 AS expected
-    UNION ALL SELECT 'prescription_db: migrations applied', (SELECT COUNT(*) FROM prescription_db.flyway_schema_history WHERE success = 1), 3
-    UNION ALL SELECT 'pharmacy_db: migrations applied', (SELECT COUNT(*) FROM pharmacy_db.flyway_schema_history WHERE success = 1), 3
+    UNION ALL SELECT 'prescription_db: migrations applied', (SELECT COUNT(*) FROM prescription_db.flyway_schema_history WHERE success = 1), 4
+    UNION ALL SELECT 'pharmacy_db: migrations applied', (SELECT COUNT(*) FROM pharmacy_db.flyway_schema_history WHERE success = 1), 4
     UNION ALL SELECT 'notification_db: migrations applied', (SELECT COUNT(*) FROM notification_db.flyway_schema_history WHERE success = 1), 3
     UNION ALL SELECT 'scheduler_db: migrations applied', (SELECT COUNT(*) FROM scheduler_db.flyway_schema_history WHERE success = 1), 1
     UNION ALL SELECT 'demo patient is Rohan Mehta', (SELECT COUNT(*) FROM patient_db.patients WHERE patient_id = '20000000-0000-4000-8000-000000000001' AND email = 'rohan.mehta@demo.test'), 1

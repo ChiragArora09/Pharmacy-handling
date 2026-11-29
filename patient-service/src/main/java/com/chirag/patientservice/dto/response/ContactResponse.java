@@ -10,5 +10,7 @@ public record ContactResponse(
         String lastName,
         String email,
         String phone,
+        // False after the patient deactivated the account: do not send reminders.
+        boolean active,
         List<PreferenceResponse> preferences
 ) {}

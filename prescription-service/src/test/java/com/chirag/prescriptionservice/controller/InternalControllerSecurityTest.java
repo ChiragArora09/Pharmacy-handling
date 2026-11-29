@@ -19,6 +19,7 @@ import java.util.UUID;
 
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
@@ -71,7 +72,9 @@ class InternalControllerSecurityTest {
             mockMvc.perform(post("/internal/prescriptions/" + RX_ID + "/pause-reminders").header("Authorization", token)).andExpect(status().isOk());
             mockMvc.perform(post("/internal/prescriptions/" + RX_ID + "/resume-reminders").header("Authorization", token)).andExpect(status().isOk());
         }
-        verify(prescriptionService).pauseReminders(RX_ID);
+        // Called once by the SERVICE login and once by the ADMIN login.
+        verify(prescriptionService, times(2)).pauseReminders(RX_ID);
+        verify(prescriptionService, times(2)).resumeReminders(RX_ID);
     }
 
     @Test

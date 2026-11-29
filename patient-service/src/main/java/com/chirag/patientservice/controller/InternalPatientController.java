@@ -1,6 +1,7 @@
 package com.chirag.patientservice.controller;
 
 import com.chirag.patientservice.dto.response.ContactResponse;
+import com.chirag.patientservice.dto.response.PatientStatusResponse;
 import com.chirag.patientservice.service.PatientService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
@@ -22,6 +23,14 @@ import java.util.UUID;
 public class InternalPatientController {
 
     private final PatientService patientService;
+
+    @Operation(summary = "Does this patient exist, and is the account active?",
+            description = "prescription-service asks this before it writes a prescription. 404 when there is no such patient. Service or ADMIN login only.")
+    @PreAuthorize("hasAnyRole('SERVICE','ADMIN')")
+    @GetMapping("/{patientId}/status")
+    public PatientStatusResponse status(@PathVariable("patientId") UUID patientId) {
+        return patientService.statusOf(patientId);
+    }
 
     @Operation(summary = "Contact details of a patient",
             description = "notification-service asks this before it sends a reminder. Service or ADMIN login only.")

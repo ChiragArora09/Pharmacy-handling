@@ -8,6 +8,7 @@ import java.util.EnumSet;
 import java.util.Map;
 import java.util.Set;
 
+import static com.chirag.pharmacyservice.entity.FillRecord.FillStatus.CANCELLED;
 import static com.chirag.pharmacyservice.entity.FillRecord.FillStatus.FAILED;
 import static com.chirag.pharmacyservice.entity.FillRecord.FillStatus.IN_PROGRESS;
 import static com.chirag.pharmacyservice.entity.FillRecord.FillStatus.OUT_OF_STOCK;
@@ -15,12 +16,12 @@ import static com.chirag.pharmacyservice.entity.FillRecord.FillStatus.PENDING;
 import static com.chirag.pharmacyservice.entity.FillRecord.FillStatus.PICKED_UP;
 import static com.chirag.pharmacyservice.entity.FillRecord.FillStatus.READY_FOR_PICKUP;
 
-// The only moves a fill may make. PICKED_UP and FAILED are the end: nothing moves after them.
+// The only moves a fill may make. PICKED_UP, FAILED and CANCELLED are the end: nothing moves after them.
 //
-//   PENDING          -> IN_PROGRESS, OUT_OF_STOCK, FAILED
+//   PENDING          -> IN_PROGRESS, OUT_OF_STOCK, FAILED, CANCELLED (by the patient)
 //   IN_PROGRESS      -> READY_FOR_PICKUP, OUT_OF_STOCK, FAILED
 //   READY_FOR_PICKUP -> PICKED_UP, FAILED
-//   OUT_OF_STOCK     -> IN_PROGRESS (the stock came), FAILED
+//   OUT_OF_STOCK     -> IN_PROGRESS (the stock came), FAILED, CANCELLED (by the patient)
 public final class FillStatusRules {
 
     private static final Map<FillStatus, Set<FillStatus>> ALLOWED = new EnumMap<>(FillStatus.class);
@@ -30,12 +31,13 @@ public final class FillStatusRules {
     public static final Set<FillStatus> OPEN = EnumSet.of(PENDING, IN_PROGRESS, READY_FOR_PICKUP, OUT_OF_STOCK);
 
     static {
-        ALLOWED.put(PENDING, EnumSet.of(IN_PROGRESS, OUT_OF_STOCK, FAILED));
+        ALLOWED.put(PENDING, EnumSet.of(IN_PROGRESS, OUT_OF_STOCK, FAILED, CANCELLED));
         ALLOWED.put(IN_PROGRESS, EnumSet.of(READY_FOR_PICKUP, OUT_OF_STOCK, FAILED));
         ALLOWED.put(READY_FOR_PICKUP, EnumSet.of(PICKED_UP, FAILED));
-        ALLOWED.put(OUT_OF_STOCK, EnumSet.of(IN_PROGRESS, FAILED));
+        ALLOWED.put(OUT_OF_STOCK, EnumSet.of(IN_PROGRESS, FAILED, CANCELLED));
         ALLOWED.put(PICKED_UP, EnumSet.noneOf(FillStatus.class));
         ALLOWED.put(FAILED, EnumSet.noneOf(FillStatus.class));
+        ALLOWED.put(CANCELLED, EnumSet.noneOf(FillStatus.class));
     }
 
     private FillStatusRules() {

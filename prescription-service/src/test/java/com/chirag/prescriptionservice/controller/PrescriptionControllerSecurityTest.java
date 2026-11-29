@@ -479,4 +479,18 @@ class PrescriptionControllerSecurityTest {
                 .andExpect(status().isForbidden());
         verify(prescriberService).create(any(CreatePrescriberRequest.class));
     }
+
+    @Test
+    void upcoming_isForPatientsOnly_andUsesThePatientIdFromTheToken() throws Exception {
+        when(prescriptionService.upcomingRefills(eq(ROHAN), eq(30))).thenReturn(List.of());
+
+        mockMvc.perform(get("/api/v1/prescriptions/upcoming").header("Authorization", patient(ROHAN)))
+                .andExpect(status().isOk());
+        verify(prescriptionService).upcomingRefills(ROHAN, 30);
+        mockMvc.perform(get("/api/v1/prescriptions/upcoming").header("Authorization", pharmacy(SAI_KRUPA)))
+                .andExpect(status().isForbidden());
+        mockMvc.perform(get("/api/v1/prescriptions/upcoming").header("Authorization", admin()))
+                .andExpect(status().isForbidden());
+        mockMvc.perform(get("/api/v1/prescriptions/upcoming")).andExpect(status().isUnauthorized());
+    }
 }

@@ -112,4 +112,28 @@ class InsuranceServiceTest {
                 .hasMessageContaining("Insurance policy not found");
         verify(planRepository, never()).delete(any(InsurancePlan.class));
     }
+
+    @Test
+    void update_replacesTheThreeFields_andTrimsThem() {
+        InsurancePlan plan = starHealth();
+        when(planRepository.findByIdAndPatient_PatientId(5L, PATIENT_ID)).thenReturn(Optional.of(plan));
+
+        InsuranceResponse r = service.update(PATIENT_ID, 5L,
+                new AddInsuranceRequest("  HDFC ERGO ", " P/1/2 ", LocalDate.of(2026, 5, 1)));
+
+        assertThat(r.insurerName()).isEqualTo("HDFC ERGO");
+        assertThat(r.policyNumber()).isEqualTo("P/1/2");
+        assertThat(r.effectiveDate()).isEqualTo(LocalDate.of(2026, 5, 1));
+        verify(planRepository).save(plan);
+    }
+
+    @Test
+    void update_aPolicyOfAnotherPatient_isNotFound_andNothingIsSaved() {
+        when(planRepository.findByIdAndPatient_PatientId(5L, PATIENT_ID)).thenReturn(Optional.empty());
+
+        assertThatThrownBy(() -> service.update(PATIENT_ID, 5L,
+                new AddInsuranceRequest("HDFC ERGO", "P/1/2", LocalDate.of(2026, 5, 1))))
+                .isInstanceOf(ResourceNotFoundException.class);
+        verify(planRepository, never()).save(any());
+    }
 }
