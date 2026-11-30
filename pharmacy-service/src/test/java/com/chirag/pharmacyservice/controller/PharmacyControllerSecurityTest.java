@@ -14,6 +14,7 @@ import com.chirag.pharmacyservice.exception.BusinessRuleViolationException;
 import com.chirag.pharmacyservice.exception.ConflictException;
 import com.chirag.pharmacyservice.exception.PrescriptionServiceUnavailableException;
 import com.chirag.pharmacyservice.job.StaleFillJob;
+import com.chirag.pharmacyservice.service.AvailabilityService;
 import com.chirag.pharmacyservice.service.FillService;
 import com.chirag.pharmacyservice.service.PharmacyService;
 import com.chirag.pharmacyservice.service.StockService;
@@ -33,6 +34,7 @@ import java.util.List;
 import java.util.UUID;
 
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyDouble;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -47,7 +49,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 // Who may call what, with real tokens and the real security filter chain. The services are mocks:
 // whose-data checks are tested in FillServiceTest and FillAccessTest, so here a service that "refuses"
 // just throws what the real one would throw.
-@WebMvcTest({FillController.class, StockController.class, PharmacyController.class})
+@WebMvcTest({FillController.class, StockController.class, PharmacyController.class, AvailabilityController.class})
 @Import(CommonSecurityAutoConfiguration.class)
 @TestPropertySource(properties = "app.security.jwt.secret=" + TestTokens.SECRET)
 class PharmacyControllerSecurityTest {
@@ -73,6 +75,8 @@ class PharmacyControllerSecurityTest {
     private StockService stockService;
     @MockBean
     private PharmacyService pharmacyService;
+    @MockBean
+    private AvailabilityService availabilityService;
 
     private String patient() {
         return TestTokens.bearer(issuer, Role.PATIENT, ROHAN, null);
@@ -340,5 +344,20 @@ class PharmacyControllerSecurityTest {
         mockMvc.perform(get("/api/v1/pharmacies").header("Authorization", pharmacy())).andExpect(status().isOk());
         mockMvc.perform(get("/api/v1/pharmacies/nearby").param("latitude", "19.05").param("longitude", "72.83")
                 .header("Authorization", patient())).andExpect(status().isOk());
+    }
+
+    @Test
+    void medicineSearch_needsALogin_butAnyRoleMayAsk() throws Exception {
+        when(availabilityService.search(any(), anyDouble(), anyDouble(), anyDouble())).thenReturn(List.of());
+
+        mockMvc.perform(get("/api/v1/availability").param("drugKey", "paracetamol:650mg:tablet")
+                .param("latitude", "19.05").param("longitude", "72.83")).andExpect(status().isUnauthorized());
+        mockMvc.perform(get("/api/v1/availability").param("drugKey", "paracetamol:650mg:tablet")
+                .param("latitude", "19.05").param("longitude", "72.83").header("Authorization", patient())).andExpect(status().isOk());
+        mockMvc.perform(get("/api/v1/availability").param("drugKey", "paracetamol:650mg:tablet")
+                .param("latitude", "19.05").param("longitude", "72.83").header("Authorization", pharmacy())).andExpect(status().isOk());
+        // drugKey, latitude and longitude are all required
+        mockMvc.perform(get("/api/v1/availability").param("latitude", "19.05").param("longitude", "72.83")
+                .header("Authorization", patient())).andExpect(status().isBadRequest());
     }
 }

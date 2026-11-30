@@ -61,12 +61,7 @@ public class PharmacyService {
 
     // Pharmacies within radiusKm of the point, nearest first. Straight-line distance, so it is a guide, not a route.
     public List<PharmacyResponse> nearby(double latitude, double longitude, double radiusKm) {
-        if (latitude < -90 || latitude > 90 || longitude < -180 || longitude > 180) {
-            throw new BusinessRuleViolationException("latitude must be -90 to 90 and longitude -180 to 180");
-        }
-        if (radiusKm <= 0 || radiusKm > MAX_RADIUS_KM) {
-            throw new BusinessRuleViolationException("radiusKm must be more than 0 and at most " + (int) MAX_RADIUS_KM);
-        }
+        checkPoint(latitude, longitude, radiusKm);
         record Near(Pharmacy pharmacy, double km) {
         }
         List<Near> near = pharmacyRepository.findByActiveTrueOrderByNameAsc().stream()
@@ -81,7 +76,17 @@ public class PharmacyService {
 
     // ------------------------------------------------------------------ helpers
 
-    private List<PharmacyResponse> toResponses(List<Pharmacy> pharmacies, Map<UUID, Double> distances) {
+    // The same checks for every search around a point (also used by the medicine search).
+    static void checkPoint(double latitude, double longitude, double radiusKm) {
+        if (latitude < -90 || latitude > 90 || longitude < -180 || longitude > 180) {
+            throw new BusinessRuleViolationException("latitude must be -90 to 90 and longitude -180 to 180");
+        }
+        if (radiusKm <= 0 || radiusKm > MAX_RADIUS_KM) {
+            throw new BusinessRuleViolationException("radiusKm must be more than 0 and at most " + (int) MAX_RADIUS_KM);
+        }
+    }
+
+    List<PharmacyResponse> toResponses(List<Pharmacy> pharmacies, Map<UUID, Double> distances) {
         if (pharmacies.isEmpty()) {
             return List.of();
         }

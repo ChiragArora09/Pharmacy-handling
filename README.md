@@ -39,12 +39,15 @@ planned to replace the direct calls.
   for 14 days and resumes reminders.
 - **Cancel.** A patient can cancel a refill request until the pharmacy starts it; reminders resume.
 - **Stock.** Pharmacies set each medicine to In stock, Low or Out, with a version check, one drug or up to 50 at once (all or nothing).
+- **Medicine search.** Any logged-in person can ask which pharmacies within a distance (up to 50 km) of a point say a medicine is In stock or Low, nearest first, with the time each pharmacy last confirmed it. A pharmacy that says Out, or never said anything, is not listed.
 - **Pharmacy directory.** List and search pharmacies by city, name or PIN code, see weekly hours and "open now" (worked out in the pharmacy's own time zone), or find the nearest ones to a latitude and longitude.
 - **Patient dashboard data.** "Upcoming refills": each active prescription with days left, a state (overdue, due soon, upcoming, awaiting first fill) and whether a refill can be requested now.
 - **Accounts.** Change password, update or remove an insurance policy, deactivate an account (the patient's reminders stop too), a queue summary by status for each pharmacy.
 - **Renewals.** When a prescription has no refills left or has expired, the patient asks for a renewal. The pharmacy that holds it approves (a new prescription is written, copied from the old one) or declines with a reason. One pending request per prescription, enforced by a database index.
 - **Service-to-service check.** Before a prescription is written, prescription-service asks patient-service whether the patient exists and is active, through a circuit breaker (503 and nothing saved when patient-service is down).
 - **Pharmacy numbers.** Fills requested, picked up, failed and cancelled per day, with average hours to ready and to pickup; fills can be filtered by prescription.
+
+- **Web app (separate repository, `prescription-refill-UI`).** Patients see each medicine as a blister strip that empties day by day, request or cancel a refill and watch it progress, find a medicine on a map of nearby pharmacies, ask for renewals and manage reminders and insurance. Pharmacies work a queue, write prescriptions, approve renewals, update stock and read daily numbers.
 
 ## Run it locally
 
@@ -54,6 +57,7 @@ Needs JDK 21, Maven, MySQL 8.
 2. Set environment variables: `DB_PASSWORD` and `JWT_SECRET` (at least 32 characters, never commit it).
 3. Start the services from your IDE or with `mvn -pl <service> spring-boot:run`.
 4. Open Swagger, for example `http://localhost:8081/swagger-ui.html` (ports 8081 to 8085).
+5. Web app: it lives in its own repository, `prescription-refill-UI` (React, Vite). Start the services above, then follow that repository's README.
 
 Flyway creates the tables and loads the demo data on first start. Demo login:
 `rohan.mehta@demo.test` (patient) and `meera.kulkarni@demo.test` (pharmacy), both with the password
@@ -70,7 +74,6 @@ checks, idempotent refill requests, the circuit breaker and the access rules.
 
 - Refill reminders: scheduler scan and notification delivery
 - Kafka events with a transactional outbox, replacing the direct service calls
-- Traveller search: a Redis-backed availability-service for in-stock medicines near a location
+- Traveller search at scale: move the medicine search into a Redis-backed availability-service (a database-backed version already runs inside pharmacy-service)
 - API gateway, Testcontainers integration tests
-- React frontend (patient dashboard and pharmacy console)
 - Docker, CI and Azure deployment
