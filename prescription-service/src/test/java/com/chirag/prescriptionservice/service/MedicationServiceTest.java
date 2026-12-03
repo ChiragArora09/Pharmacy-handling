@@ -127,13 +127,12 @@ class MedicationServiceTest {
     // ------------------------------------------------------------------ search
 
     @Test
-    void search_withText_looksInBrandAndGenericNames() {
+    void search_withText_matchesEveryTypedWordAgainstTheStartOfAWord() {
         Pageable pageable = PageRequest.of(0, 20);
-        when(medicationRepository.findByNameContainingIgnoreCaseOrGenericNameContainingIgnoreCase(
-                eq("dolo"), eq("dolo"), any(Pageable.class)))
+        when(medicationRepository.searchByWords(eq("dolo"), eq(""), eq(""), eq(""), any(Pageable.class)))
                 .thenReturn(new PageImpl<>(List.of(medication(14, "Dolo 650")), pageable, 1));
 
-        PageResponse<MedicationResponse> page = service.search("  dolo ", 0, 20);
+        PageResponse<MedicationResponse> page = service.search("  DOLO ", 0, 20);
 
         assertThat(page.content()).hasSize(1);
         assertThat(page.content().get(0).name()).isEqualTo("Dolo 650");
@@ -145,9 +144,31 @@ class MedicationServiceTest {
         assertThat(page.last()).isTrue();
 
         ArgumentCaptor<Pageable> used = ArgumentCaptor.forClass(Pageable.class);
-        verify(medicationRepository).findByNameContainingIgnoreCaseOrGenericNameContainingIgnoreCase(
-                eq("dolo"), eq("dolo"), used.capture());
+        verify(medicationRepository).searchByWords(eq("dolo"), eq(""), eq(""), eq(""), used.capture());
         assertThat(used.getValue().getSort().toString()).contains("name").contains("strength").contains("medicationId");
+    }
+
+    @Test
+    void search_formulaWithStrengthAndUnit_sendsEachWordSeparately() {
+        when(medicationRepository.searchByWords(any(), any(), any(), any(), any(Pageable.class)))
+                .thenReturn(new PageImpl<>(List.of(), PageRequest.of(0, 20), 0));
+
+        service.search("alprazolam 0.5 mg", 0, 20);
+        service.search("Alprax 0.5mg", 0, 20);
+
+        verify(medicationRepository).searchByWords(eq("alprazolam"), eq("0.5"), eq("mg"), eq(""), any(Pageable.class));
+        verify(medicationRepository).searchByWords(eq("alprax"), eq("0.5"), eq("mg"), eq(""), any(Pageable.class));
+    }
+
+    @Test
+    void words_lowerCasesDropsWildcardsAndSplitsNumbersFromUnits() {
+        assertThat(MedicationService.words("  Alprax   0.5 ")).containsExactly("alprax", "0.5");
+        assertThat(MedicationService.words("500MG")).containsExactly("500", "mg");
+        assertThat(MedicationService.words("100 mcg/dose")).containsExactly("100", "mcg/dose");
+        assertThat(MedicationService.words("50%_off\\")).containsExactly("50", "off");
+        assertThat(MedicationService.words("a,b c d e f")).containsExactly("a", "b", "c", "d");
+        assertThat(MedicationService.words("  % _ ")).isEmpty();
+        assertThat(MedicationService.words(null)).isEmpty();
     }
 
     @Test
@@ -157,8 +178,7 @@ class MedicationServiceTest {
 
         assertThat(service.search(null, 0, 20).content()).hasSize(2);
         assertThat(service.search("   ", 0, 20).content()).hasSize(2);
-        verify(medicationRepository, never()).findByNameContainingIgnoreCaseOrGenericNameContainingIgnoreCase(
-                any(String.class), any(String.class), any(Pageable.class));
+        verify(medicationRepository, never()).searchByWords(any(), any(), any(), any(), any(Pageable.class));
     }
 
     @Test

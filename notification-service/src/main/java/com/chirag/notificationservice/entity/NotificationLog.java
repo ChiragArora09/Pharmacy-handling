@@ -52,6 +52,13 @@ public class NotificationLog {
     @Column(name = "dedupe_key", nullable = false, unique = true, length = 255)
     private String dedupeKey;
 
+    // The words that were sent (or would have been sent), so the history does not depend on the template.
+    @Column(name = "subject", length = 255)
+    private String subject;
+
+    @Column(name = "message", length = 1000)
+    private String message;
+
     @Column(name = "sent_at")
     private LocalDateTime sentAt;
 

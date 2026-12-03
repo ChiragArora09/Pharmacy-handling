@@ -17,6 +17,10 @@ import org.springframework.data.domain.Sort;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
+
 @Service
 @RequiredArgsConstructor
 @Transactional(readOnly = true)
@@ -52,17 +56,48 @@ public class MedicationService {
         return PrescriptionMapper.toResponse(findEntityById(id));
     }
 
-    // Search by part of the brand name or the generic name, in any letter case. Empty text lists everything.
-    // Pages count from 0. The size is kept between 1 and 100.
+    // Search word by word: every word typed must match the start of a word in the medicine's name, generic
+    // name, strength or form. "a" finds Alprax, Amlong, atorvastatin...; "alprazolam 0.5 mg" and "Alprax 0.5"
+    // both find Alprax 0.5. Empty text lists everything. Pages count from 0. The size is kept between 1 and 100.
     public PageResponse<MedicationResponse> search(String query, int page, int size) {
         Pageable pageable = PageRequest.of(Paging.page(page), Paging.size(size),
                 Sort.by("name", "strength", "medicationId"));
-        String text = query == null ? "" : query.trim();
+        List<String> words = words(query);
 
-        Page<Medication> found = text.isEmpty()
+        Page<Medication> found = words.isEmpty()
                 ? medicationRepository.findAll(pageable)
-                : medicationRepository.findByNameContainingIgnoreCaseOrGenericNameContainingIgnoreCase(text, text, pageable);
+                : medicationRepository.searchByWords(word(words, 0), word(words, 1), word(words, 2), word(words, 3), pageable);
         return PageResponse.of(found.map(PrescriptionMapper::toResponse));
+    }
+
+    private static String word(List<String> words, int index) {
+        return index < words.size() ? words.get(index) : "";
+    }
+
+    // Lower case, only letters, digits and . / - are kept (so no LIKE wildcard can get in), split on spaces and
+    // commas. A number stuck to a unit ("500mg", "0.5mg") is split in two ("500", "mg"). At most 4 words are used.
+    static List<String> words(String query) {
+        if (query == null) {
+            return List.of();
+        }
+        String cleaned = query.toLowerCase(Locale.ROOT)
+                .replaceAll("[^\\p{L}\\p{N}./-]+", " ")
+                .replaceAll("(?<=\\d)(?=\\p{L})", " ")
+                .trim();
+        if (cleaned.isEmpty()) {
+            return List.of();
+        }
+        List<String> words = new ArrayList<>();
+        for (String part : cleaned.split("\\s+")) {
+            String word = part.replaceAll("^[./-]+", "");
+            if (!word.isEmpty()) {
+                words.add(word);
+            }
+            if (words.size() == 4) {
+                break;
+            }
+        }
+        return words;
     }
 
     // pharmacy-service checks a drug key here before it saves a stock status for it.

@@ -48,6 +48,27 @@ public class Medication {
     @Column(name = "drug_key", insertable = false, updatable = false, length = 400)
     private String drugKey;
 
+    // Plain-language information for patients (see V5__medicine_info_and_search.sql). A list is stored as
+    // lines, one item per line. The text is general guidance and never replaces the doctor's advice.
+    @Column(name = "about", length = 500)
+    private String about;
+
+    @Column(name = "uses", length = 1500)
+    private String uses;
+
+    @Column(name = "how_to_take", length = 1500)
+    private String howToTake;
+
+    @Column(name = "side_effects", length = 1500)
+    private String sideEffects;
+
+    @Column(name = "warnings", length = 1500)
+    private String warnings;
+
+    // Built by the database: lower case "name generic-name strength form". Search reads it. Read only.
+    @Column(name = "search_text", insertable = false, updatable = false, length = 700)
+    private String searchText;
+
     @CreationTimestamp
     @Column(name = "created_at", updatable = false)
     private LocalDateTime createdAt;

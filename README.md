@@ -19,8 +19,8 @@ planned to replace the direct calls.
 | `patient-service` | 8081 | Register and login, patient profile, reminder preferences, insurance plans |
 | `prescription-service` | 8082 | Prescriptions, medicine catalogue, prescribers, refill eligibility, next due date |
 | `pharmacy-service` | 8083 | Refill requests, fill status tracking, pharmacy stock, stale-fill job |
-| `refill-scheduler-service` | 8084 | Daily refill-due scan (in progress) |
-| `notification-service` | 8085 | Reminder templates and delivery log (in progress) |
+| `refill-scheduler-service` | 8084 | Daily scan for due refills (07:00 India time, or on demand), run log |
+| `notification-service` | 8085 | Reminder stages, message templates, repeat protection, delivery log and history (log-only sender until Kafka and email) |
 | `common-security` | n/a | Shared library: JWT issue and check, roles, `CurrentUser` |
 
 ## What it does today
@@ -38,6 +38,12 @@ planned to replace the direct calls.
   the caller gets a clear 503 and nothing is half-saved. A scheduled job fails fills that sit untouched
   for 14 days and resumes reminders.
 - **Cancel.** A patient can cancel a refill request until the pharmacy starts it; reminders resume.
+- **Reminders.** Every day at 07:00 India time the scheduler asks prescription-service for the refills that are
+  due and asks notification-service to remind each patient. notification-service picks the stage (the patient's
+  lead time before the due date, the due day, 3 days after), looks up the patient's contact and channels with a
+  retrying call to patient-service, and sends each reminder once: a unique dedupe key on the delivery log rejects
+  a repeat. A patient with no usable contact gets one SKIPPED row. The sender writes to the log for now. Each scan
+  is logged, and an operator can run a scan for any date.
 - **Stock.** Pharmacies set each medicine to In stock, Low or Out, with a version check, one drug or up to 50 at once (all or nothing).
 - **Medicine search.** Any logged-in person can ask which pharmacies within a distance (up to 50 km) of a point say a medicine is In stock or Low, nearest first, with the time each pharmacy last confirmed it. A pharmacy that says Out, or never said anything, is not listed.
 - **Pharmacy directory.** List and search pharmacies by city, name or PIN code, see weekly hours and "open now" (worked out in the pharmacy's own time zone), or find the nearest ones to a latitude and longitude.
@@ -72,7 +78,7 @@ checks, idempotent refill requests, the circuit breaker and the access rules.
 
 ## Roadmap
 
-- Refill reminders: scheduler scan and notification delivery
+- Real reminder emails (Mailpit) from Kafka events; today the sender writes the message to the log
 - Kafka events with a transactional outbox, replacing the direct service calls
 - Traveller search at scale: move the medicine search into a Redis-backed availability-service (a database-backed version already runs inside pharmacy-service)
 - API gateway, Testcontainers integration tests

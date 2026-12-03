@@ -22,3 +22,22 @@ spring:
   flyway:
     enabled: true
     locations: classpath:db/migration
+
+app:
+  security:
+    jwt:
+      # Comes from the JWT_SECRET environment variable. It must be the same text in every service.
+      secret: ${JWT_SECRET:}
+  clients:
+    patient-service:
+      base-url: http://localhost:8081
+      connect-timeout-ms: 2000
+      read-timeout-ms: 3000
+      # A lookup that fails is tried again after 200 ms, then after 400 ms.
+      attempts: 3
+      backoff-ms: 200
+  reminders:
+    # Used when a patient has no reminder setting.
+    default-lead-days: 3
+    # A reminder this many days after the due date uses the "overdue" wording.
+    overdue-after-days: 3
