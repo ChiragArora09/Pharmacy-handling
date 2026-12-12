@@ -3,10 +3,12 @@ package com.chirag.notificationservice.sender;
 import com.chirag.notificationservice.entity.NotificationLog;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.stereotype.Component;
 
-// Writes the message to the log instead of sending it. Enough to prove the reminder loop works end to end.
+// Writes the message to the log instead of sending it. Used when app.mail.sender is set to log (no mail server needed).
 @Component
+@ConditionalOnProperty(name = "app.mail.sender", havingValue = "log")
 public class LogOnlySender implements MessageSender {
 
     private static final Logger log = LoggerFactory.getLogger(LogOnlySender.class);

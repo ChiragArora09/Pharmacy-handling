@@ -9,6 +9,16 @@ spring:
     username: ${DB_USERNAME:root}
     password: ${DB_PASSWORD:root}
     driver-class-name: com.mysql.cj.jdbc.Driver
+  kafka:
+    # The broker from docker-compose.yml, reached from services running on your computer.
+    bootstrap-servers: localhost:9092
+    producer:
+      acks: all
+      # Fail fast when Kafka is down (the outbox relay tries again a second later) instead of waiting a minute.
+      properties:
+        max.block.ms: 3000
+        request.timeout.ms: 3000
+        delivery.timeout.ms: 8000
   jpa:
     hibernate:
       ddl-auto: validate
@@ -40,3 +50,11 @@ app:
   fills:
     # An open fill that has not moved for this many days is marked FAILED by the daily job.
     stale-after-days: 14
+  outbox:
+    # How often the relay looks for events waiting in the outbox table, and how long it waits for Kafka to confirm one.
+    relay-interval-ms: 1000
+    send-timeout-ms: 5000
+  events:
+    # A failing consumer tries again this many times, this far apart, then the event goes to the dead-letter topic.
+    retries: 4
+    retry-interval-ms: 1000

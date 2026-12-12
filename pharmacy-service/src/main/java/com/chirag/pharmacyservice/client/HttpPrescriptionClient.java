@@ -15,7 +15,6 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
-import java.time.LocalDate;
 import java.util.UUID;
 import java.util.function.Supplier;
 
@@ -55,21 +54,6 @@ public class HttpPrescriptionClient implements PrescriptionClient {
     }
 
     @Override
-    public void pauseReminders(UUID prescriptionId) {
-        post("/internal/prescriptions/" + prescriptionId + "/pause-reminders", null);
-    }
-
-    @Override
-    public void resumeReminders(UUID prescriptionId) {
-        post("/internal/prescriptions/" + prescriptionId + "/resume-reminders", null);
-    }
-
-    @Override
-    public void recordFill(UUID prescriptionId, LocalDate filledDate) {
-        post("/api/v1/prescriptions/" + prescriptionId + "/fill", "{\"filledDate\":\"" + filledDate + "\"}");
-    }
-
-    @Override
     public boolean drugKeyExists(String drugKey) {
         String path = "/internal/medications/by-drug-key?drugKey=" + URLEncoder.encode(drugKey, StandardCharsets.UTF_8);
         Reply reply = breaker.call(() -> send("GET", path, null));
@@ -81,14 +65,6 @@ public class HttpPrescriptionClient implements PrescriptionClient {
     }
 
     // ------------------------------------------------------------------ plumbing
-
-    private void post(String path, String body) {
-        Reply reply = breaker.call(() -> send("POST", path, body));
-        if (reply.status == 404) {
-            throw new ResourceNotFoundException("Prescription not found");
-        }
-        requireSuccess(reply);
-    }
 
     // A 5xx answer counts as "not answering" (it trips the breaker). A 4xx answer is a refusal.
     private void requireSuccess(Reply reply) {

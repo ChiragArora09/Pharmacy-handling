@@ -1,5 +1,8 @@
 package com.chirag.pharmacyservice.service;
 
+import com.chirag.common.events.EventTypes;
+import com.chirag.common.events.FillStatusChangedEvent;
+import com.chirag.common.events.Topics;
 import com.chirag.common.security.CurrentUser;
 import com.chirag.common.security.Role;
 import com.chirag.pharmacyservice.client.Eligibility;
@@ -14,6 +17,7 @@ import com.chirag.pharmacyservice.entity.FillRecord.FillStatus;
 import com.chirag.pharmacyservice.entity.FillStatusHistory;
 import com.chirag.pharmacyservice.entity.Pharmacy;
 import com.chirag.pharmacyservice.exception.BusinessRuleViolationException;
+import com.chirag.pharmacyservice.outbox.OutboxWriter;
 import com.chirag.pharmacyservice.exception.ConflictException;
 import com.chirag.pharmacyservice.exception.PrescriptionServiceUnavailableException;
 import com.chirag.pharmacyservice.exception.ResourceNotFoundException;
@@ -38,6 +42,7 @@ import java.util.UUID;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
@@ -63,6 +68,7 @@ class FillServiceTest {
     private FillStatusHistoryRepository history;
     private PharmacyRepository pharmacies;
     private PrescriptionClient client;
+    private OutboxWriter outbox;
     private FillService service;
     private Pharmacy saiKrupa;
 
@@ -77,8 +83,9 @@ class FillServiceTest {
         history = mock(FillStatusHistoryRepository.class);
         pharmacies = mock(PharmacyRepository.class);
         client = mock(PrescriptionClient.class);
+        outbox = mock(OutboxWriter.class);
         Clock clock = Clock.fixed(Instant.parse("2026-11-27T04:30:00Z"), ZoneId.of("Asia/Kolkata"));
-        service = new FillService(fills, history, pharmacies, client, clock, 14);
+        service = new FillService(fills, history, pharmacies, client, outbox, clock, 14);
 
         saiKrupa = Pharmacy.builder().pharmacyId(SAI_KRUPA).name("Sai Krupa Chemists & Druggists").phone("+91 22 2410 5566").build();
         when(pharmacies.findById(SAI_KRUPA)).thenReturn(Optional.of(saiKrupa));
@@ -118,10 +125,26 @@ class FillServiceTest {
         return new StatusChangeRequest(to, version, null);
     }
 
+    // The fill.status-changed events written to the outbox so far, in order.
+    private List<FillStatusChangedEvent> events(int expected) {
+        ArgumentCaptor<FillStatusChangedEvent> payload = ArgumentCaptor.forClass(FillStatusChangedEvent.class);
+        verify(outbox, times(expected)).add(eq(Topics.FILL_STATUS_CHANGED), eq(EventTypes.FILL_STATUS_CHANGED),
+                eq(RX.toString()), anyLong(), payload.capture());
+        return payload.getAllValues();
+    }
+
+    private void noEvent() {
+        verify(outbox, never()).add(any(), any(), any(), anyLong(), any());
+    }
+
+    private void theOutboxFails() {
+        doThrow(new IllegalStateException("outbox down")).when(outbox).add(any(), any(), any(), anyLong(), any());
+    }
+
     // ------------------------------------------------------------------ refill requests
 
     @Test
-    void requestRefill_createsAPendingFillAtTheHomePharmacy_andPausesReminders() {
+    void requestRefill_createsAPendingFillAtTheHomePharmacy_andAnnouncesIt() {
         when(client.checkEligibility(RX)).thenReturn(eligible("REFILL"));
 
         FillService.RefillResult result = service.requestRefill(rohan, RX, "tap-001");
@@ -142,7 +165,18 @@ class FillServiceTest {
         assertThat(row.getValue().getToStatus()).isEqualTo(FillStatus.PENDING);
         assertThat(row.getValue().getChangedBy()).isEqualTo("user " + rohan.userId());
 
-        verify(client).pauseReminders(RX);
+        // One event, saved in the same transaction: the prescription-service pauses reminders when it reads it.
+        FillStatusChangedEvent e = events(1).get(0);
+        assertThat(e.fromStatus()).isNull();
+        assertThat(e.toStatus()).isEqualTo("PENDING");
+        assertThat(e.fillId()).isEqualTo(FILL_ID);
+        assertThat(e.prescriptionId()).isEqualTo(RX);
+        assertThat(e.patientId()).isEqualTo(ROHAN);
+        assertThat(e.pharmacyId()).isEqualTo(SAI_KRUPA);
+        assertThat(e.pharmacyName()).isEqualTo("Sai Krupa Chemists & Druggists");
+        assertThat(e.pharmacyPhone()).isEqualTo("+91 22 2410 5566");
+        assertThat(e.medicationName()).isEqualTo("Dolo 650");
+        assertThat(e.changedAt()).isEqualTo("2026-11-27T04:30:00Z");
     }
 
     @Test
@@ -154,7 +188,7 @@ class FillServiceTest {
         assertThat(result.created()).isFalse();
         assertThat(result.fill().fillRecordId()).isEqualTo(FILL_ID);
         verify(client, never()).checkEligibility(any());
-        verify(client, never()).pauseReminders(any());
+        noEvent();
         verify(fills, never()).saveAndFlush(any());
         verify(history, never()).save(any());
     }
@@ -176,7 +210,7 @@ class FillServiceTest {
         assertThatThrownBy(() -> service.requestRefill(rohan, RX, "tap-002"))
                 .isInstanceOf(ConflictException.class).hasMessage("A refill is already requested for this prescription.");
         verify(fills, never()).saveAndFlush(any());
-        verify(client, never()).pauseReminders(any());
+        noEvent();
     }
 
     @Test
@@ -199,12 +233,12 @@ class FillServiceTest {
     }
 
     @Test
-    void requestRefill_ifPausingFails_theErrorGoesUp_soTheTransactionRollsBack() {
+    void requestRefill_ifTheEventCannotBeSaved_theErrorGoesUp_soTheTransactionRollsBack() {
         when(client.checkEligibility(RX)).thenReturn(eligible("REFILL"));
-        doThrow(new PrescriptionServiceUnavailableException("down")).when(client).pauseReminders(RX);
+        theOutboxFails();
 
         assertThatThrownBy(() -> service.requestRefill(rohan, RX, "tap-005"))
-                .isInstanceOf(PrescriptionServiceUnavailableException.class);
+                .isInstanceOf(IllegalStateException.class).hasMessage("outbox down");
     }
 
     @Test
@@ -223,7 +257,7 @@ class FillServiceTest {
     // ------------------------------------------------------------------ the original fill
 
     @Test
-    void startOriginal_createsAPendingFill_andPausesReminders() {
+    void startOriginal_createsAPendingFill_andAnnouncesIt() {
         when(client.checkEligibility(RX)).thenReturn(eligible("ORIGINAL"));
 
         FillResponse r = service.startOriginal(meera, RX);
@@ -232,7 +266,7 @@ class FillServiceTest {
         ArgumentCaptor<FillRecord> saved = ArgumentCaptor.forClass(FillRecord.class);
         verify(fills).saveAndFlush(saved.capture());
         assertThat(saved.getValue().getIdempotencyKey()).startsWith("ORIG-").hasSizeLessThanOrEqualTo(64);
-        verify(client).pauseReminders(RX);
+        assertThat(events(1).get(0).toStatus()).isEqualTo("PENDING");
     }
 
     @Test
@@ -272,13 +306,16 @@ class FillServiceTest {
         f.setVersion(1L);
         service.changeStatus(meera, FILL_ID, move(FillStatus.READY_FOR_PICKUP, 1));
         assertThat(f.getFilledAt()).isEqualTo(NOW);
-        verify(client, never()).recordFill(any(), any());
 
         f.setVersion(2L);
         FillResponse done = service.changeStatus(meera, FILL_ID, move(FillStatus.PICKED_UP, 2));
         assertThat(done.fillStatus()).isEqualTo(FillStatus.PICKED_UP);
         assertThat(f.getPickedUpAt()).isEqualTo(NOW);
-        verify(client).recordFill(RX, LocalDate.of(2026, 11, 27));
+
+        // One event per move, in order. prescription-service records the fill when it reads PICKED_UP.
+        List<FillStatusChangedEvent> sent = events(3);
+        assertThat(sent).extracting(FillStatusChangedEvent::toStatus).containsExactly("IN_PROGRESS", "READY_FOR_PICKUP", "PICKED_UP");
+        assertThat(sent).extracting(FillStatusChangedEvent::fromStatus).containsExactly("PENDING", "IN_PROGRESS", "READY_FOR_PICKUP");
 
         ArgumentCaptor<FillStatusHistory> rows = ArgumentCaptor.forClass(FillStatusHistory.class);
         verify(history, times(3)).save(rows.capture());
@@ -297,7 +334,7 @@ class FillServiceTest {
                 .hasMessageContaining("cannot move from PENDING to PICKED_UP");
         verify(fills, never()).saveAndFlush(any());
         verify(history, never()).save(any());
-        verify(client, never()).recordFill(any(), any());
+        noEvent();
     }
 
     @Test
@@ -328,26 +365,30 @@ class FillServiceTest {
     }
 
     @Test
-    void failed_letsRemindersResume_andOutOfStockTellsNobody() {
+    void outOfStockAndFailed_areAnnounced_withTheReason() {
         FillRecord f = fill(FillStatus.IN_PROGRESS, 1);
         when(fills.findById(FILL_ID)).thenReturn(Optional.of(f));
 
         service.changeStatus(meera, FILL_ID, new StatusChangeRequest(FillStatus.OUT_OF_STOCK, 1L, "Waiting for the supplier"));
         assertThat(f.getNotes()).isEqualTo("Waiting for the supplier");
-        verifyNoMoreInteractions(client);
 
         f.setVersion(2L);
         service.changeStatus(meera, FILL_ID, move(FillStatus.FAILED, 2));
-        verify(client).resumeReminders(RX);
+
+        List<FillStatusChangedEvent> sent = events(2);
+        assertThat(sent.get(0).toStatus()).isEqualTo("OUT_OF_STOCK");
+        assertThat(sent.get(0).note()).isEqualTo("Waiting for the supplier");
+        assertThat(sent.get(1).toStatus()).isEqualTo("FAILED");
+        verifyNoMoreInteractions(client);
     }
 
     @Test
-    void ifPrescriptionServiceCannotRecordThePickup_theErrorGoesUp_soTheMoveIsRolledBack() {
+    void ifTheEventCannotBeSaved_theErrorGoesUp_soTheMoveIsRolledBack() {
         when(fills.findById(FILL_ID)).thenReturn(Optional.of(fill(FillStatus.READY_FOR_PICKUP, 2)));
-        doThrow(new PrescriptionServiceUnavailableException("down")).when(client).recordFill(any(), any());
+        theOutboxFails();
 
         assertThatThrownBy(() -> service.changeStatus(meera, FILL_ID, move(FillStatus.PICKED_UP, 2)))
-                .isInstanceOf(PrescriptionServiceUnavailableException.class);
+                .isInstanceOf(IllegalStateException.class);
     }
 
     @Test
@@ -484,7 +525,7 @@ class FillServiceTest {
     }
 
     @Test
-    void aFillLeftReadyForPickup_failsAsNotCollected_andRemindersResume() {
+    void aFillLeftReadyForPickup_failsAsNotCollected_andIsAnnounced() {
         FillRecord f = fill(FillStatus.READY_FOR_PICKUP, 2);
         f.setUpdatedAt(NOW.minusDays(15));
         when(fills.findById(FILL_ID)).thenReturn(Optional.of(f));
@@ -497,7 +538,10 @@ class FillServiceTest {
         verify(history).save(row.capture());
         assertThat(row.getValue().getChangedBy()).isEqualTo("system");
         assertThat(row.getValue().getFromStatus()).isEqualTo(FillStatus.READY_FOR_PICKUP);
-        verify(client).resumeReminders(RX);
+        FillStatusChangedEvent e = events(1).get(0);
+        assertThat(e.fromStatus()).isEqualTo("READY_FOR_PICKUP");
+        assertThat(e.toStatus()).isEqualTo("FAILED");
+        assertThat(e.note()).isEqualTo("Not collected within 14 days");
     }
 
     @Test
@@ -518,7 +562,7 @@ class FillServiceTest {
 
         assertThat(service.failStaleFill(FILL_ID)).isFalse();
         assertThat(recent.getFillStatus()).isEqualTo(FillStatus.PENDING);
-        verify(client, never()).resumeReminders(any());
+        noEvent();
     }
 
     @Test
@@ -532,19 +576,19 @@ class FillServiceTest {
     }
 
     @Test
-    void ifRemindersCannotBeResumed_theErrorGoesUp_soThatFillIsTriedAgainTomorrow() {
+    void ifTheEventCannotBeSaved_theErrorGoesUp_soThatFillIsTriedAgainTomorrow() {
         FillRecord f = fill(FillStatus.PENDING, 0);
         f.setUpdatedAt(NOW.minusDays(20));
         when(fills.findById(FILL_ID)).thenReturn(Optional.of(f));
-        doThrow(new PrescriptionServiceUnavailableException("down")).when(client).resumeReminders(RX);
+        theOutboxFails();
 
-        assertThatThrownBy(() -> service.failStaleFill(FILL_ID)).isInstanceOf(PrescriptionServiceUnavailableException.class);
+        assertThatThrownBy(() -> service.failStaleFill(FILL_ID)).isInstanceOf(IllegalStateException.class);
     }
 
     // ------------------------------------------------------------------ cancel and summary
 
     @Test
-    void aPatientCancelsAPendingRefill_historyIsWritten_andRemindersResume() {
+    void aPatientCancelsAPendingRefill_historyIsWritten_andItIsAnnounced() {
         FillRecord f = fill(FillStatus.PENDING, 0);
         when(fills.findById(FILL_ID)).thenReturn(Optional.of(f));
 
@@ -557,7 +601,10 @@ class FillServiceTest {
         assertThat(row.getValue().getFromStatus()).isEqualTo(FillStatus.PENDING);
         assertThat(row.getValue().getToStatus()).isEqualTo(FillStatus.CANCELLED);
         assertThat(row.getValue().getChangedBy()).isEqualTo("user " + rohan.userId());
-        verify(client).resumeReminders(RX);
+        FillStatusChangedEvent e = events(1).get(0);
+        assertThat(e.fromStatus()).isEqualTo("PENDING");
+        assertThat(e.toStatus()).isEqualTo("CANCELLED");
+        assertThat(e.note()).isEqualTo("Cancelled by the patient");
     }
 
     @Test
@@ -575,7 +622,7 @@ class FillServiceTest {
             assertThatThrownBy(() -> service.cancel(rohan, FILL_ID))
                     .as("from " + status).isInstanceOf(BusinessRuleViolationException.class);
         }
-        verify(client, never()).resumeReminders(any());
+        noEvent();
         verify(history, never()).save(any());
     }
 
@@ -585,7 +632,7 @@ class FillServiceTest {
 
         assertThatThrownBy(() -> service.cancel(priya, FILL_ID)).isInstanceOf(AccessDeniedException.class);
         assertThatThrownBy(() -> service.cancel(meera, FILL_ID)).isInstanceOf(AccessDeniedException.class);
-        verify(client, never()).resumeReminders(any());
+        noEvent();
     }
 
     @Test
@@ -596,20 +643,20 @@ class FillServiceTest {
     }
 
     @Test
-    void ifRemindersCannotBeResumedAfterACancel_theErrorGoesUp_soTheCancelIsRolledBack() {
+    void ifTheEventCannotBeSavedAfterACancel_theErrorGoesUp_soTheCancelIsRolledBack() {
         when(fills.findById(FILL_ID)).thenReturn(Optional.of(fill(FillStatus.PENDING, 0)));
-        doThrow(new PrescriptionServiceUnavailableException("down")).when(client).resumeReminders(RX);
+        theOutboxFails();
 
-        assertThatThrownBy(() -> service.cancel(rohan, FILL_ID)).isInstanceOf(PrescriptionServiceUnavailableException.class);
+        assertThatThrownBy(() -> service.cancel(rohan, FILL_ID)).isInstanceOf(IllegalStateException.class);
     }
 
     @Test
-    void aPharmacyMayAlsoMoveAFillToCancelled_andRemindersResume() {
+    void aPharmacyMayAlsoMoveAFillToCancelled_andItIsAnnounced() {
         when(fills.findById(FILL_ID)).thenReturn(Optional.of(fill(FillStatus.PENDING, 0)));
 
         service.changeStatus(meera, FILL_ID, move(FillStatus.CANCELLED, 0));
 
-        verify(client).resumeReminders(RX);
+        assertThat(events(1).get(0).toStatus()).isEqualTo("CANCELLED");
     }
 
     @Test

@@ -9,6 +9,16 @@ spring:
     username: ${DB_USERNAME:root}
     password: ${DB_PASSWORD:root}
     driver-class-name: com.mysql.cj.jdbc.Driver
+  kafka:
+    # The broker from docker-compose.yml, reached from services running on your computer.
+    bootstrap-servers: localhost:9092
+    consumer:
+      group-id: notification-service
+      # A service that starts after events were sent still reads them from the beginning.
+      auto-offset-reset: earliest
+  mail:
+    host: localhost
+    port: 1025
   jpa:
     hibernate:
       ddl-auto: validate
@@ -41,3 +51,12 @@ app:
     default-lead-days: 3
     # A reminder this many days after the due date uses the "overdue" wording.
     overdue-after-days: 3
+  events:
+    # A failing consumer tries again this many times, this far apart, then the event goes to the dead-letter topic.
+    retries: 4
+    retry-interval-ms: 1000
+  mail:
+    # Email goes through this SMTP server. Mailpit (docker-compose.yml) catches every message in its web inbox at http://localhost:8025.
+    # sender: smtp sends the mail; sender: log only writes it to the log.
+    sender: smtp
+    from: "Refill Sync <noreply@refillsync.local>"

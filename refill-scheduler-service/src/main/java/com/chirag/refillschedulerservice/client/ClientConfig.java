@@ -38,12 +38,4 @@ public class ClientConfig {
                                          @Value("${app.clients.read-timeout-ms:5000}") long readMs) {
         return new HttpClients.Pharmacies(http(jwtIssuer, "pharmacy-service", baseUrl, connectMs, readMs));
     }
-
-    @Bean
-    public NotificationClient notificationClient(JwtIssuer jwtIssuer,
-                                                 @Value("${app.clients.notification-service.base-url}") String baseUrl,
-                                                 @Value("${app.clients.connect-timeout-ms:2000}") long connectMs,
-                                                 @Value("${app.clients.read-timeout-ms:5000}") long readMs) {
-        return new HttpClients.Notifications(http(jwtIssuer, "notification-service", baseUrl, connectMs, readMs));
-    }
 }

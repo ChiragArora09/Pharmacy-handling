@@ -4,24 +4,26 @@ A backend system that reminds patients when a prescription is due for a refill, 
 refill at their pharmacy, and tracks the fill from request to pickup. A planned search lets a traveller
 find nearby pharmacies that have a medicine in stock.
 
-Java 21, Spring Boot 3.3, MySQL 8, Flyway, JWT. Kafka, Redis and Azure are planned (see Roadmap).
+Java 21, Spring Boot 3.3, MySQL 8, Flyway, JWT, Kafka (Docker), Mailpit for test email. Redis and Azure are planned (see Roadmap).
 All data is synthetic and Indian in flavour: Dolo 650, Glycomet, pharmacies in Mumbai, Delhi, Bengaluru,
 Chennai and Hyderabad.
 
 ## Architecture
 
 Separate Spring Boot services. Each service owns its own MySQL schema; no service reads another
-service's tables and there are no cross-schema foreign keys. Services talk over REST, with Kafka events
-planned to replace the direct calls.
+service's tables and there are no cross-schema foreign keys. Services ask each other questions over REST and
+tell each other what happened with Kafka events (a transactional outbox in pharmacy-service makes sure no
+event is lost).
 
 | Service | Port | Responsibility |
 |---|---|---|
 | `patient-service` | 8081 | Register and login, patient profile, reminder preferences, insurance plans |
 | `prescription-service` | 8082 | Prescriptions, medicine catalogue, prescribers, refill eligibility, next due date |
 | `pharmacy-service` | 8083 | Refill requests, fill status tracking, pharmacy stock, stale-fill job |
-| `refill-scheduler-service` | 8084 | Daily scan for due refills (07:00 India time, or on demand), run log |
-| `notification-service` | 8085 | Reminder stages, message templates, repeat protection, delivery log and history (log-only sender until Kafka and email) |
+| `refill-scheduler-service` | 8084 | Daily scan for due refills (07:00 India time, or on demand): publishes a `refill.due` event for each, run log |
+| `notification-service` | 8085 | Reads `refill.due` and `fill.status-changed` events; reminder stages, message templates, repeat protection, real email through SMTP, delivery log and history |
 | `common-security` | n/a | Shared library: JWT issue and check, roles, `CurrentUser` |
+| `common-events` | n/a | Shared library: event envelope, the four topics, JSON codec, retry and dead-letter rule |
 
 ## What it does today
 
@@ -39,11 +41,17 @@ planned to replace the direct calls.
   for 14 days and resumes reminders.
 - **Cancel.** A patient can cancel a refill request until the pharmacy starts it; reminders resume.
 - **Reminders.** Every day at 07:00 India time the scheduler asks prescription-service for the refills that are
-  due and asks notification-service to remind each patient. notification-service picks the stage (the patient's
+  due and publishes one `refill.due` event for each. notification-service reads them, picks the stage (the patient's
   lead time before the due date, the due day, 3 days after), looks up the patient's contact and channels with a
-  retrying call to patient-service, and sends each reminder once: a unique dedupe key on the delivery log rejects
-  a repeat. A patient with no usable contact gets one SKIPPED row. The sender writes to the log for now. Each scan
-  is logged, and an operator can run a scan for any date.
+  retrying call to patient-service, and sends each reminder once as an email: a unique dedupe key on the delivery log
+  rejects a repeat. A patient with no usable contact gets one SKIPPED row. Each scan is logged, and an operator can run
+  a scan for any date.
+- **Events.** pharmacy-service saves every fill change (and every stock change) together with an outbox row in one
+  transaction; a relay publishes the rows to Kafka and marks them sent, so a crash or a Kafka outage loses nothing.
+  `fill.status-changed` is read by prescription-service (pause reminders when a refill is requested, resume when it
+  fails or is cancelled, record the fill when it is picked up) and by notification-service (email when ready for
+  pickup, out of stock or failed). Each consumer skips an event it has already seen. An event that keeps failing is
+  copied to a dead-letter topic (`<topic>.DLT`) so it never blocks the ones behind it.
 - **Stock.** Pharmacies set each medicine to In stock, Low or Out, with a version check, one drug or up to 50 at once (all or nothing).
 - **Medicine search.** Any logged-in person can ask which pharmacies within a distance (up to 50 km) of a point say a medicine is In stock or Low, nearest first, with the time each pharmacy last confirmed it. A pharmacy that says Out, or never said anything, is not listed.
 - **Pharmacy directory.** List and search pharmacies by city, name or PIN code, see weekly hours and "open now" (worked out in the pharmacy's own time zone), or find the nearest ones to a latitude and longitude.
@@ -60,6 +68,7 @@ planned to replace the direct calls.
 Needs JDK 21, Maven, MySQL 8.
 
 1. Create the databases and users: `create-databases.sql` (use `reset-databases.sql` to start clean).
+   Start Kafka and the test mail inbox: `docker compose up -d` (needs Docker Desktop). Mailpit shows every email at http://localhost:8025, Kafka UI at http://localhost:8090.
 2. Set environment variables: `DB_PASSWORD` and `JWT_SECRET` (at least 32 characters, never commit it).
 3. Start the services from your IDE or with `mvn -pl <service> spring-boot:run`.
 4. Open Swagger, for example `http://localhost:8081/swagger-ui.html` (ports 8081 to 8085).
@@ -78,8 +87,6 @@ checks, idempotent refill requests, the circuit breaker and the access rules.
 
 ## Roadmap
 
-- Real reminder emails (Mailpit) from Kafka events; today the sender writes the message to the log
-- Kafka events with a transactional outbox, replacing the direct service calls
 - Traveller search at scale: move the medicine search into a Redis-backed availability-service (a database-backed version already runs inside pharmacy-service)
 - API gateway, Testcontainers integration tests
 - Docker, CI and Azure deployment

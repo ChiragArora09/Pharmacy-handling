@@ -1,9 +1,6 @@
 package com.chirag.refillschedulerservice.client;
 
 import com.chirag.refillschedulerservice.client.DueClient.DuePage;
-import com.chirag.refillschedulerservice.client.NotificationClient.ReminderCall;
-import com.chirag.refillschedulerservice.client.NotificationClient.ReminderOutcome;
-import com.chirag.refillschedulerservice.client.NotificationClient.ReminderRejectedException;
 import com.chirag.refillschedulerservice.exception.ServiceUnavailableException;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
@@ -110,37 +107,6 @@ class HttpClientsTest {
         assertThatThrownBy(() -> new HttpClients.Pharmacies(http).find(MUMBAI)).isInstanceOf(ServiceUnavailableException.class);
     }
 
-    @Test
-    void remind_postsTheJson_andReadsTheOutcome() {
-        reply = "{\"stage\":\"LEAD\",\"notYet\":false,\"sent\":1,\"duplicate\":0,\"skipped\":0,\"failed\":0}";
-        ReminderCall call = new ReminderCall(ROHAN, RX, "REFILL_DUE", "2026-12-06", "Dolo 650",
-                "Sai Krupa Chemists", "022-26401234", "2026-12-03");
-
-        ReminderOutcome outcome = new HttpClients.Notifications(http).remind(call);
-
-        assertThat(outcome).isEqualTo(new ReminderOutcome("LEAD", false, 1, 0, 0, 0));
-        assertThat(seen).containsExactly("POST /internal/notifications/reminders");
-        assertThat(auth).containsExactly("Bearer the-service-token");
-        String body = bodies.get(0);
-        assertThat(body).contains("\"patientId\":\"" + ROHAN + "\"").contains("\"prescriptionId\":\"" + RX + "\"")
-                .contains("\"reason\":\"REFILL_DUE\"").contains("\"dueDate\":\"2026-12-06\"")
-                .contains("\"medicationName\":\"Dolo 650\"").contains("\"scanDate\":\"2026-12-03\"");
-    }
-
-    @Test
-    void remind_a4xx_isRejectedForThatOneReminder_anda5xx_isNotAvailable() {
-        ReminderCall call = new ReminderCall(ROHAN, RX, "REFILL_DUE", "2026-12-06", "Dolo 650", "P", "1", "2026-12-03");
-        HttpClients.Notifications notifications = new HttpClients.Notifications(http);
-
-        status = 404;
-        assertThatThrownBy(() -> notifications.remind(call)).isInstanceOf(ReminderRejectedException.class).hasMessageContaining("404");
-        status = 400;
-        assertThatThrownBy(() -> notifications.remind(call)).isInstanceOf(ReminderRejectedException.class);
-        status = 503;
-        assertThatThrownBy(() -> notifications.remind(call)).isInstanceOf(ServiceUnavailableException.class);
-        status = 401;
-        assertThatThrownBy(() -> notifications.remind(call)).isInstanceOf(ServiceUnavailableException.class);
-    }
 
     @Test
     void whenNothingListens_itIsNotAvailable() {

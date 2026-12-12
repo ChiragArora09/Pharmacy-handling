@@ -31,7 +31,7 @@ public class SchedulerController {
 
     @Operation(summary = "Run a scan now",
             description = "Does what the daily scan does, once. With no date it scans for today in India. With a date it scans "
-                    + "as if that day were today, which is how you test the reminder stages. Running it again for the same day sends nothing new. "
+                    + "as if that day were today, which is how you test the reminder stages. Running it again for the same day sends nothing new, because notification-service sends each reminder once. "
                     + "The answer says how many prescriptions were looked at and what happened to each. 409 when a scan is already running.")
     @PreAuthorize("hasRole('ADMIN')")
     @PostMapping("/runs")

@@ -1,5 +1,8 @@
 package com.chirag.pharmacyservice.service;
 
+import com.chirag.common.events.EventTypes;
+import com.chirag.common.events.FillStatusChangedEvent;
+import com.chirag.common.events.Topics;
 import com.chirag.common.security.CurrentUser;
 import com.chirag.pharmacyservice.client.Eligibility;
 import com.chirag.pharmacyservice.client.PrescriptionClient;
@@ -16,6 +19,7 @@ import com.chirag.pharmacyservice.exception.BusinessRuleViolationException;
 import com.chirag.pharmacyservice.exception.ConflictException;
 import com.chirag.pharmacyservice.exception.ResourceNotFoundException;
 import com.chirag.pharmacyservice.mapper.FillMapper;
+import com.chirag.pharmacyservice.outbox.OutboxWriter;
 import com.chirag.pharmacyservice.repository.FillRecordRepository;
 import com.chirag.pharmacyservice.repository.FillStatusHistoryRepository;
 import com.chirag.pharmacyservice.repository.PharmacyRepository;
@@ -26,6 +30,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Clock;
+import java.time.Instant;
 import java.time.LocalDate;
 import java.time.Duration;
 import java.time.LocalDateTime;
@@ -43,8 +48,10 @@ import java.util.UUID;
 //   One open.   The database allows one open fill per prescription (unique index), as a safety net.
 //   Moves.      Only the moves in FillStatusRules. Every move needs the version the caller saw (stale = 409)
 //               and writes one history row.
-//   Side effects. PICKED_UP tells prescription-service to record the fill; FAILED or CANCELLED lets reminders resume.
-//               They run inside the same transaction: if the call fails, the move is rolled back too.
+//   Events.     Every new fill and every move writes a fill.status-changed event to the outbox table in the same
+//               transaction, so the change and its event are saved together or not at all. The relay publishes it to
+//               Kafka. prescription-service and notification-service react to the event: PENDING pauses reminders,
+//               PICKED_UP records the fill, FAILED or CANCELLED lets reminders resume, READY_FOR_PICKUP sends an email.
 @Service
 @Transactional(readOnly = true)
 public class FillService {
@@ -55,6 +62,7 @@ public class FillService {
     private final FillStatusHistoryRepository historyRepository;
     private final PharmacyRepository pharmacyRepository;
     private final PrescriptionClient prescriptionClient;
+    private final OutboxWriter outbox;
     private final Clock clock;
     private final int staleAfterDays;
 
@@ -62,12 +70,14 @@ public class FillService {
                        FillStatusHistoryRepository historyRepository,
                        PharmacyRepository pharmacyRepository,
                        PrescriptionClient prescriptionClient,
+                       OutboxWriter outbox,
                        Clock clock,
                        @Value("${app.fills.stale-after-days:14}") int staleAfterDays) {
         this.fillRepository = fillRepository;
         this.historyRepository = historyRepository;
         this.pharmacyRepository = pharmacyRepository;
         this.prescriptionClient = prescriptionClient;
+        this.outbox = outbox;
         this.clock = clock;
         this.staleAfterDays = staleAfterDays;
     }
@@ -109,7 +119,6 @@ public class FillService {
         }
 
         FillRecord fill = openFill(eligibility, key, patient, "Refill requested");
-        prescriptionClient.pauseReminders(prescriptionId);
         return new RefillResult(FillMapper.toResponse(fill), true);
     }
 
@@ -132,7 +141,6 @@ public class FillService {
         // by the eligibility check (a fill is already open).
         String key = "ORIG-" + UUID.randomUUID();
         FillRecord fill = openFill(eligibility, key, pharmacy, "Original fill started by the pharmacy");
-        prescriptionClient.pauseReminders(prescriptionId);
         return FillMapper.toResponse(fill);
     }
 
@@ -153,6 +161,7 @@ public class FillService {
                 .requestedAt(LocalDateTime.now(clock))
                 .build());
         addHistory(fill, null, FillStatus.PENDING, changedBy(by), note);
+        publish(fill, null, FillStatus.PENDING, null);
         return fill;
     }
 
@@ -239,16 +248,10 @@ public class FillService {
         if (note != null) {
             fill.setNotes(note);
         }
-        // Saved (and the version checked by the database) before prescription-service is told anything.
+        // Saved first, so the database checks the version before anything is announced.
         fillRepository.saveAndFlush(fill);
         addHistory(fill, from, to, changedBy(pharmacy), note);
-
-        if (to == FillStatus.PICKED_UP) {
-            // The next due date becomes the pickup date plus the days supply (prescription-service does the sum).
-            prescriptionClient.recordFill(fill.getPrescriptionId(), LocalDate.now(clock));
-        } else if (to == FillStatus.FAILED || to == FillStatus.CANCELLED) {
-            prescriptionClient.resumeReminders(fill.getPrescriptionId());
-        }
+        publish(fill, from, to, note);
         return FillMapper.toResponse(fill);
     }
 
@@ -271,7 +274,7 @@ public class FillService {
         fill.setNotes(note);
         fillRepository.saveAndFlush(fill);
         addHistory(fill, from, FillStatus.CANCELLED, changedBy(patient), note);
-        prescriptionClient.resumeReminders(fill.getPrescriptionId());
+        publish(fill, from, FillStatus.CANCELLED, note);
         return FillMapper.toResponse(fill);
     }
 
@@ -385,7 +388,7 @@ public class FillService {
         fill.setNotes(note);
         fillRepository.saveAndFlush(fill);
         addHistory(fill, from, FillStatus.FAILED, SYSTEM, note);
-        prescriptionClient.resumeReminders(fill.getPrescriptionId());
+        publish(fill, from, FillStatus.FAILED, note);
         return true;
     }
 
@@ -394,6 +397,20 @@ public class FillService {
     private FillRecord findFill(UUID fillId) {
         return fillRepository.findById(fillId)
                 .orElseThrow(() -> new ResourceNotFoundException("Fill not found: " + fillId));
+    }
+
+    // Writes the fill.status-changed event to the outbox, in the transaction of the change.
+    private void publish(FillRecord fill, FillStatus from, FillStatus to, String note) {
+        Pharmacy pharmacy = fill.getPharmacy();
+        FillStatusChangedEvent event = new FillStatusChangedEvent(
+                fill.getFillRecordId(), fill.getPrescriptionId(), fill.getPatientId(),
+                pharmacy.getPharmacyId(), pharmacy.getName(), pharmacy.getPhone(),
+                fill.getMedicationName(),
+                from == null ? null : from.name(), to.name(), note,
+                Instant.now(clock).toString());
+        long version = fill.getVersion() == null ? 0L : fill.getVersion();
+        // Key: the prescription id, so all events of one prescription stay in order.
+        outbox.add(Topics.FILL_STATUS_CHANGED, EventTypes.FILL_STATUS_CHANGED, fill.getPrescriptionId().toString(), version, event);
     }
 
     private void addHistory(FillRecord fill, FillStatus from, FillStatus to, String by, String note) {

@@ -1,5 +1,8 @@
 package com.chirag.pharmacyservice.service;
 
+import com.chirag.common.events.EventTypes;
+import com.chirag.common.events.StockUpdatedEvent;
+import com.chirag.common.events.Topics;
 import com.chirag.common.security.CurrentUser;
 import com.chirag.pharmacyservice.client.PrescriptionClient;
 import com.chirag.pharmacyservice.dto.request.SetStockRequest;
@@ -10,6 +13,7 @@ import com.chirag.pharmacyservice.exception.BusinessRuleViolationException;
 import com.chirag.pharmacyservice.exception.ConflictException;
 import com.chirag.pharmacyservice.exception.ResourceNotFoundException;
 import com.chirag.pharmacyservice.mapper.FillMapper;
+import com.chirag.pharmacyservice.outbox.OutboxWriter;
 import com.chirag.pharmacyservice.repository.PharmacyRepository;
 import com.chirag.pharmacyservice.repository.PharmacyStockRepository;
 import lombok.RequiredArgsConstructor;
@@ -23,6 +27,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
+import java.util.UUID;
 
 // What a pharmacy says about its stock: In stock, Low or Out, per drug.
 //
@@ -38,6 +43,7 @@ public class StockService {
     private final PharmacyStockRepository stockRepository;
     private final PharmacyRepository pharmacyRepository;
     private final PrescriptionClient prescriptionClient;
+    private final OutboxWriter outbox;
     private final Clock clock;
 
     public List<StockResponse> list(CurrentUser pharmacy) {
@@ -67,6 +73,7 @@ public class StockService {
                     .orElseThrow(() -> new ResourceNotFoundException("Pharmacy not found: " + pharmacy.pharmacyId()));
             PharmacyStock created = stockRepository.saveAndFlush(PharmacyStock.builder()
                     .pharmacy(owner).drugKey(drugKey).stockStatus(request.stockStatus()).updatedAt(now).build());
+            publish(created);
             return FillMapper.toResponse(created);
         }
 
@@ -81,7 +88,19 @@ public class StockService {
         }
         stock.setStockStatus(request.stockStatus());
         stock.setUpdatedAt(now);
-        return FillMapper.toResponse(stockRepository.saveAndFlush(stock));
+        PharmacyStock saved = stockRepository.saveAndFlush(stock);
+        publish(saved);
+        return FillMapper.toResponse(saved);
+    }
+
+    // Every change, even a repeat of the same status, writes a pharmacy.stock-updated event to the outbox (same transaction).
+    // The key is the pharmacy and the drug, so the latest event per pharmacy and drug can be kept (the topic is compacted).
+    private void publish(PharmacyStock stock) {
+        UUID pharmacyId = stock.getPharmacy().getPharmacyId();
+        StockUpdatedEvent event = new StockUpdatedEvent(pharmacyId, stock.getDrugKey(), stock.getStockStatus().name(),
+                stock.getUpdatedAt().atZone(clock.getZone()).toInstant().toString());
+        long version = stock.getVersion() == null ? 0L : stock.getVersion();
+        outbox.add(Topics.STOCK_UPDATED, EventTypes.STOCK_UPDATED, pharmacyId + "|" + stock.getDrugKey(), version, event);
     }
 
     // Many drugs in one call: all are saved or none (one transaction). Each item follows the same version rule as set().

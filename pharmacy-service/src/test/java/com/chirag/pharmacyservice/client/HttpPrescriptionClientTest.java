@@ -98,26 +98,10 @@ class HttpPrescriptionClientTest {
     }
 
     @Test
-    void pauseAndResume_postToTheInternalEndpoints() {
-        client.pauseReminders(RX);
-        client.resumeReminders(RX);
-        assertThat(seen).containsExactly(
-                "POST /internal/prescriptions/" + RX + "/pause-reminders",
-                "POST /internal/prescriptions/" + RX + "/resume-reminders");
-    }
-
-    @Test
-    void recordFill_sendsThePickupDate() {
-        client.recordFill(RX, LocalDate.of(2026, 11, 27));
-        assertThat(seen).containsExactly("POST /api/v1/prescriptions/" + RX + "/fill");
-        assertThat(bodies.get(0)).isEqualTo("{\"filledDate\":\"2026-11-27\"}");
-    }
-
-    @Test
     void aRefusal_carriesThePrescriptionServicesMessage() {
         status = 400;
         reply = "{\"message\":\"Cannot fill a prescription with status CANCELLED\"}";
-        assertThatThrownBy(() -> client.recordFill(RX, LocalDate.of(2026, 11, 27)))
+        assertThatThrownBy(() -> client.checkEligibility(RX))
                 .isInstanceOf(PrescriptionRejectedException.class)
                 .hasMessageContaining("Cannot fill a prescription with status CANCELLED");
     }
@@ -134,7 +118,7 @@ class HttpPrescriptionClientTest {
     void aServerError_means_notAnswering() {
         status = 500;
         reply = "{}";
-        assertThatThrownBy(() -> client.pauseReminders(RX)).isInstanceOf(PrescriptionServiceUnavailableException.class);
+        assertThatThrownBy(() -> client.checkEligibility(RX)).isInstanceOf(PrescriptionServiceUnavailableException.class);
     }
 
     @Test
@@ -144,9 +128,9 @@ class HttpPrescriptionClientTest {
         HttpPrescriptionClient lonely = newClient("http://127.0.0.1:" + deadPort);
 
         for (int i = 0; i < 3; i++) {
-            assertThatThrownBy(() -> lonely.pauseReminders(RX)).isInstanceOf(PrescriptionServiceUnavailableException.class);
+            assertThatThrownBy(() -> lonely.checkEligibility(RX)).isInstanceOf(PrescriptionServiceUnavailableException.class);
         }
-        assertThatThrownBy(() -> lonely.pauseReminders(RX))
+        assertThatThrownBy(() -> lonely.checkEligibility(RX))
                 .isInstanceOf(PrescriptionServiceUnavailableException.class)
                 .hasMessageContaining("circuit breaker is open");
     }

@@ -1,5 +1,8 @@
 package com.chirag.pharmacyservice.service;
 
+import com.chirag.common.events.EventTypes;
+import com.chirag.common.events.StockUpdatedEvent;
+import com.chirag.common.events.Topics;
 import com.chirag.common.security.CurrentUser;
 import com.chirag.common.security.Role;
 import com.chirag.pharmacyservice.client.PrescriptionClient;
@@ -11,10 +14,12 @@ import com.chirag.pharmacyservice.entity.PharmacyStock.StockStatus;
 import com.chirag.pharmacyservice.exception.BusinessRuleViolationException;
 import com.chirag.pharmacyservice.exception.ConflictException;
 import com.chirag.pharmacyservice.exception.PrescriptionServiceUnavailableException;
+import com.chirag.pharmacyservice.outbox.OutboxWriter;
 import com.chirag.pharmacyservice.repository.PharmacyRepository;
 import com.chirag.pharmacyservice.repository.PharmacyStockRepository;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import org.springframework.security.access.AccessDeniedException;
 
 import java.time.Clock;
@@ -28,8 +33,11 @@ import java.util.UUID;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -42,6 +50,7 @@ class StockServiceTest {
     private PharmacyStockRepository stock;
     private PharmacyRepository pharmacies;
     private PrescriptionClient client;
+    private OutboxWriter outbox;
     private StockService service;
     private Pharmacy saiKrupa;
 
@@ -52,8 +61,9 @@ class StockServiceTest {
         stock = mock(PharmacyStockRepository.class);
         pharmacies = mock(PharmacyRepository.class);
         client = mock(PrescriptionClient.class);
+        outbox = mock(OutboxWriter.class);
         Clock clock = Clock.fixed(Instant.parse("2026-11-27T04:30:00Z"), ZoneId.of("Asia/Kolkata"));
-        service = new StockService(stock, pharmacies, client, clock);
+        service = new StockService(stock, pharmacies, client, outbox, clock);
 
         saiKrupa = Pharmacy.builder().pharmacyId(SAI_KRUPA).name("Sai Krupa").build();
         when(pharmacies.findById(SAI_KRUPA)).thenReturn(Optional.of(saiKrupa));
@@ -64,6 +74,13 @@ class StockServiceTest {
             s.setVersion(s.getVersion() == null ? 0L : s.getVersion() + 1);
             return s;
         });
+    }
+
+    private List<StockUpdatedEvent> events(int expected) {
+        ArgumentCaptor<StockUpdatedEvent> payload = ArgumentCaptor.forClass(StockUpdatedEvent.class);
+        verify(outbox, times(expected)).add(eq(Topics.STOCK_UPDATED), eq(EventTypes.STOCK_UPDATED),
+                eq(SAI_KRUPA + "|" + KEY), anyLong(), payload.capture());
+        return payload.getAllValues();
     }
 
     private PharmacyStock row(StockStatus status, long version) {
@@ -80,6 +97,12 @@ class StockServiceTest {
         assertThat(r.stockStatus()).isEqualTo(StockStatus.IN_STOCK);
         assertThat(r.version()).isEqualTo(0L);
         assertThat(r.updatedAt()).isEqualTo(NOW);
+
+        StockUpdatedEvent e = events(1).get(0);
+        assertThat(e.pharmacyId()).isEqualTo(SAI_KRUPA);
+        assertThat(e.drugKey()).isEqualTo(KEY);
+        assertThat(e.stockStatus()).isEqualTo("IN_STOCK");
+        assertThat(e.updatedAt()).isEqualTo("2026-11-27T04:30:00Z");
     }
 
     @Test
@@ -94,6 +117,8 @@ class StockServiceTest {
         StockResponse out = service.set(meera, new SetStockRequest(KEY, StockStatus.OUT, 1L));
         assertThat(out.version()).isEqualTo(2L);
         assertThat(out.updatedAt()).isEqualTo(NOW);
+
+        assertThat(events(2)).extracting(StockUpdatedEvent::stockStatus).containsExactly("LOW", "OUT");
     }
 
     @Test
@@ -176,6 +201,7 @@ class StockServiceTest {
         assertThat(r.get(0).version()).isEqualTo(0L);
         assertThat(r.get(1).version()).isEqualTo(5L);
         assertThat(r.get(1).stockStatus()).isEqualTo(StockStatus.OUT);
+        verify(outbox, times(2)).add(eq(Topics.STOCK_UPDATED), eq(EventTypes.STOCK_UPDATED), any(), anyLong(), any());
     }
 
     @Test

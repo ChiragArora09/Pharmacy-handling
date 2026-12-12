@@ -9,6 +9,13 @@ spring:
     username: ${DB_USERNAME:root}
     password: ${DB_PASSWORD:root}
     driver-class-name: com.mysql.cj.jdbc.Driver
+  kafka:
+    # The broker from docker-compose.yml, reached from services running on your computer.
+    bootstrap-servers: localhost:9092
+    consumer:
+      group-id: prescription-service
+      # A service that starts after events were sent still reads them from the beginning.
+      auto-offset-reset: earliest
   jpa:
     hibernate:
       ddl-auto: validate
@@ -35,3 +42,7 @@ app:
       read-timeout-ms: 3000
       failure-threshold: 3
       open-seconds: 30
+  events:
+    # A failing consumer tries again this many times, this far apart, then the event goes to the dead-letter topic.
+    retries: 4
+    retry-interval-ms: 1000

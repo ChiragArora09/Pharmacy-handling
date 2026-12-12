@@ -24,6 +24,7 @@
 
     <modules>
         <module>common-security</module>
+        <module>common-events</module>
         <module>patient-service</module>
         <module>prescription-service</module>
         <module>pharmacy-service</module>
@@ -57,6 +58,12 @@
             <dependency>
                 <groupId>com.chirag</groupId>
                 <artifactId>common-security</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <!-- Topic names, the event envelope and the error handling for Kafka. Used by the four services that send or read events. -->
+            <dependency>
+                <groupId>com.chirag</groupId>
+                <artifactId>common-events</artifactId>
                 <version>${project.version}</version>
             </dependency>
         </dependencies>

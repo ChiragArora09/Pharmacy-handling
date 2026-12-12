@@ -1,14 +1,12 @@
 package com.chirag.refillschedulerservice.service;
 
+import com.chirag.common.events.RefillDueEvent;
 import com.chirag.refillschedulerservice.client.DueClient;
 import com.chirag.refillschedulerservice.client.DueClient.DueItem;
 import com.chirag.refillschedulerservice.client.DueClient.DuePage;
-import com.chirag.refillschedulerservice.client.NotificationClient;
-import com.chirag.refillschedulerservice.client.NotificationClient.ReminderCall;
-import com.chirag.refillschedulerservice.client.NotificationClient.ReminderOutcome;
-import com.chirag.refillschedulerservice.client.NotificationClient.ReminderRejectedException;
 import com.chirag.refillschedulerservice.client.PharmacyClient;
 import com.chirag.refillschedulerservice.client.PharmacyClient.PharmacyInfo;
+import com.chirag.refillschedulerservice.client.RefillDuePublisher;
 import com.chirag.refillschedulerservice.dto.RunHistoryItem;
 import com.chirag.refillschedulerservice.dto.RunResponse;
 import com.chirag.refillschedulerservice.entity.SchedulerRun;
@@ -32,9 +30,9 @@ import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
 
-// The daily scan. It asks prescription-service for every prescription due in a window of days, and for each one asks
-// notification-service to send the reminder. notification-service decides the stage and skips repeats, so running the
-// scan twice on one day is harmless.
+// The daily scan. It asks prescription-service for every prescription due in a window of days and publishes one
+// refill.due event for each. notification-service reads the events, decides the stage and skips repeats, so running
+// the scan twice on one day is harmless.
 //
 // Not transactional on purpose: the work is calls to other services. Only the run log row is saved, once, at the end.
 @Service
@@ -44,7 +42,7 @@ public class ScanService {
 
     private final DueClient dueClient;
     private final PharmacyClient pharmacyClient;
-    private final NotificationClient notificationClient;
+    private final RefillDuePublisher publisher;
     private final SchedulerRunRepository runs;
     private final Clock clock;
     private final int lookBackDays;
@@ -54,7 +52,7 @@ public class ScanService {
     // One scan at a time. A second request while one runs is answered 409.
     private final AtomicBoolean running = new AtomicBoolean(false);
 
-    public ScanService(DueClient dueClient, PharmacyClient pharmacyClient, NotificationClient notificationClient,
+    public ScanService(DueClient dueClient, PharmacyClient pharmacyClient, RefillDuePublisher publisher,
                        SchedulerRunRepository runs, Clock clock,
                        @Value("${app.scan.look-back-days:14}") int lookBackDays,
                        @Value("${app.scan.look-ahead-days:7}") int lookAheadDays,
@@ -62,7 +60,7 @@ public class ScanService {
                        @Value("${app.scan.max-consecutive-failures:3}") int maxConsecutiveFailures) {
         this.dueClient = dueClient;
         this.pharmacyClient = pharmacyClient;
-        this.notificationClient = notificationClient;
+        this.publisher = publisher;
         this.runs = runs;
         this.clock = clock;
         this.lookBackDays = lookBackDays;
@@ -127,14 +125,13 @@ public class ScanService {
                 .runStartedAt(started)
                 .runCompletedAt(completed)
                 .prescriptionsScanned(tally.scanned)
-                .refillsFlagged(tally.flagged)
+                .refillsFlagged(tally.published)
                 .status(status)
                 .errorMessage(tally.firstError == null ? null : cut(tally.firstError, 1000))
                 .build());
-        log.info("Scan for {}: {} ({} scanned, {} flagged, {} failed)", scanDate, status, tally.scanned, tally.flagged, tally.failed);
-        return new RunResponse(saved.getRunId(), scanDate, status.name(), tally.scanned, tally.sent, tally.duplicates,
-                tally.skipped, tally.notYet, tally.failed, tally.firstError == null ? null : cut(tally.firstError, 1000),
-                started, completed);
+        log.info("Scan for {}: {} ({} scanned, {} published, {} failed)", scanDate, status, tally.scanned, tally.published, tally.failed);
+        return new RunResponse(saved.getRunId(), scanDate, status.name(), tally.scanned, tally.published, tally.failed,
+                tally.firstError == null ? null : cut(tally.firstError, 1000), started, completed);
     }
 
     // Returns false when the scan must stop (too many calls in a row got no answer).
@@ -150,14 +147,15 @@ public class ScanService {
                 tally.noAnswerInARow = 0;
                 return true;
             }
-            ReminderOutcome outcome = notificationClient.remind(new ReminderCall(
-                    item.patientId(), item.prescriptionId(), item.reason(), dueDate.toString(),
+            publisher.publish(new RefillDueEvent(
+                    item.prescriptionId(), item.patientId(), item.pharmacyId(), pharmacy.name(), pharmacy.phone(),
                     item.medication() == null ? "your medicine" : item.medication().name(),
-                    pharmacy.name(), pharmacy.phone(), scanDate.toString()));
+                    item.reason(), dueDate.toString(), item.refillsRemaining() == null ? 0 : item.refillsRemaining(),
+                    scanDate.toString()));
             tally.noAnswerInARow = 0;
-            tally.add(outcome);
+            tally.published++;
             return true;
-        } catch (ReminderRejectedException | DateTimeParseException e) {
+        } catch (DateTimeParseException e) {
             tally.fail("Prescription " + item.rxNumber() + ": " + e.getMessage());
             tally.noAnswerInARow = 0;
             return true;
@@ -187,30 +185,10 @@ public class ScanService {
 
     private static class Tally {
         int scanned;
-        int flagged;
-        int sent;
-        int duplicates;
-        int skipped;
-        int notYet;
+        int published;
         int failed;
         int noAnswerInARow;
         String firstError;
-
-        void add(ReminderOutcome outcome) {
-            if (outcome.notYet()) {
-                notYet++;
-                return;
-            }
-            sent += outcome.sent();
-            duplicates += outcome.duplicate();
-            skipped += outcome.skipped();
-            if (outcome.sent() > 0) {
-                flagged++;
-            }
-            if (outcome.failed() > 0) {
-                fail("A message could not be sent; the next scan tries again");
-            }
-        }
 
         void fail(String message) {
             failed++;
@@ -219,7 +197,7 @@ public class ScanService {
             }
         }
 
-        // Prescriptions whose reminder request got an answer that was not a failure.
+        // Prescriptions that did not fail.
         int handled() {
             return scanned - failed;
         }

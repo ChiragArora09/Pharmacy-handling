@@ -6,7 +6,6 @@ import com.chirag.common.security.Role;
 import com.chirag.prescriptionservice.dto.response.MedicationResponse;
 import com.chirag.prescriptionservice.exception.ResourceNotFoundException;
 import com.chirag.prescriptionservice.service.MedicationService;
-import com.chirag.prescriptionservice.service.PrescriptionService;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.WebMvcTest;
@@ -19,11 +18,9 @@ import java.util.UUID;
 
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.never;
-import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
-import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 // The /internal endpoints are for other services (SERVICE login) and the operator (ADMIN login).
@@ -42,39 +39,22 @@ class InternalControllerSecurityTest {
     @Autowired
     private JwtIssuer issuer;
     @MockBean
-    private PrescriptionService prescriptionService;
-    @MockBean
     private MedicationService medicationService;
 
     @Test
     void noToken_is401() throws Exception {
-        mockMvc.perform(post("/internal/prescriptions/" + RX_ID + "/pause-reminders")).andExpect(status().isUnauthorized());
+        mockMvc.perform(get("/internal/medications/by-drug-key").param("drugKey", "paracetamol:650mg:tablet")).andExpect(status().isUnauthorized());
     }
 
     @Test
     void patientsAndPharmacies_areRefused() throws Exception {
-        String patient = TestTokens.bearer(issuer, Role.PATIENT, ROHAN, null);
-        String pharmacy = TestTokens.bearer(issuer, Role.PHARMACY, null, SAI_KRUPA);
-        for (String token : new String[]{patient, pharmacy}) {
-            mockMvc.perform(post("/internal/prescriptions/" + RX_ID + "/pause-reminders").header("Authorization", token)).andExpect(status().isForbidden());
-            mockMvc.perform(post("/internal/prescriptions/" + RX_ID + "/resume-reminders").header("Authorization", token)).andExpect(status().isForbidden());
+        for (String token : new String[]{
+                TestTokens.bearer(issuer, Role.PATIENT, ROHAN, null),
+                TestTokens.bearer(issuer, Role.PHARMACY, null, SAI_KRUPA)}) {
             mockMvc.perform(get("/internal/medications/by-drug-key").param("drugKey", "paracetamol:650mg:tablet").header("Authorization", token))
                     .andExpect(status().isForbidden());
         }
-        verify(prescriptionService, never()).pauseReminders(any());
-        verify(prescriptionService, never()).resumeReminders(any());
-    }
-
-    @Test
-    void aServiceLogin_andAdmin_mayPauseAndResume() throws Exception {
-        for (Role role : new Role[]{Role.SERVICE, Role.ADMIN}) {
-            String token = TestTokens.bearer(issuer, role, null, null);
-            mockMvc.perform(post("/internal/prescriptions/" + RX_ID + "/pause-reminders").header("Authorization", token)).andExpect(status().isOk());
-            mockMvc.perform(post("/internal/prescriptions/" + RX_ID + "/resume-reminders").header("Authorization", token)).andExpect(status().isOk());
-        }
-        // Called once by the SERVICE login and once by the ADMIN login.
-        verify(prescriptionService, times(2)).pauseReminders(RX_ID);
-        verify(prescriptionService, times(2)).resumeReminders(RX_ID);
+        verify(medicationService, never()).getByDrugKey(any());
     }
 
     @Test

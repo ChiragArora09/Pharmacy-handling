@@ -1,15 +1,13 @@
 package com.chirag.refillschedulerservice.service;
 
+import com.chirag.common.events.RefillDueEvent;
 import com.chirag.refillschedulerservice.client.DueClient;
 import com.chirag.refillschedulerservice.client.DueClient.DueItem;
 import com.chirag.refillschedulerservice.client.DueClient.DuePage;
 import com.chirag.refillschedulerservice.client.DueClient.Medication;
-import com.chirag.refillschedulerservice.client.NotificationClient;
-import com.chirag.refillschedulerservice.client.NotificationClient.ReminderCall;
-import com.chirag.refillschedulerservice.client.NotificationClient.ReminderOutcome;
-import com.chirag.refillschedulerservice.client.NotificationClient.ReminderRejectedException;
 import com.chirag.refillschedulerservice.client.PharmacyClient;
 import com.chirag.refillschedulerservice.client.PharmacyClient.PharmacyInfo;
+import com.chirag.refillschedulerservice.client.RefillDuePublisher;
 import com.chirag.refillschedulerservice.dto.RunResponse;
 import com.chirag.refillschedulerservice.entity.SchedulerRun;
 import com.chirag.refillschedulerservice.exception.BusinessRuleViolationException;
@@ -27,7 +25,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
-import java.util.function.Function;
+import java.util.function.Consumer;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -35,17 +33,17 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
-// "Today" is Thursday 3 Dec 2026 in India. The three other services are small fakes written as lambdas.
+// "Today" is Thursday 3 Dec 2026 in India. The other services and Kafka are small fakes written as lambdas.
 class ScanServiceTest {
 
     private static final LocalDate TODAY = LocalDate.of(2026, 12, 3);
     private static final UUID MUMBAI = UUID.fromString("10000000-0000-4000-8000-000000000001");
 
-    private final List<ReminderCall> calls = new ArrayList<>();
+    private final List<RefillDueEvent> calls = new ArrayList<>();
     private final List<SchedulerRun> saved = new ArrayList<>();
     private final List<String> windows = new ArrayList<>();
     private List<List<DueItem>> pages = new ArrayList<>();
-    private Function<ReminderCall, ReminderOutcome> notifier = call -> new ReminderOutcome("LEAD", false, 1, 0, 0, 0);
+    private Consumer<RefillDueEvent> kafka = event -> { };
     private int pharmacyLookups;
     private boolean pharmacyMissing;
     private boolean listingDown;
@@ -64,9 +62,9 @@ class ScanServiceTest {
             pharmacyLookups++;
             return pharmacyMissing ? Optional.empty() : Optional.of(new PharmacyInfo(id, "Sai Krupa Chemists", "022-26401234"));
         };
-        NotificationClient notifications = call -> {
-            calls.add(call);
-            return notifier.apply(call);
+        RefillDuePublisher publisher = event -> {
+            calls.add(event);
+            kafka.accept(event);
         };
         SchedulerRunRepository runs = mock(SchedulerRunRepository.class);
         when(runs.save(any(SchedulerRun.class))).thenAnswer(inv -> {
@@ -76,7 +74,7 @@ class ScanServiceTest {
             return run;
         });
         Clock clock = Clock.fixed(Instant.parse("2026-12-03T01:30:00Z"), ZoneId.of("Asia/Kolkata"));
-        service = new ScanService(due, pharmacies, notifications, runs, clock, 14, 7, 2, 3);
+        service = new ScanService(due, pharmacies, publisher, runs, clock, 14, 7, 2, 3);
     }
 
     private static DueItem item(int n, String due, String reason) {
@@ -85,7 +83,7 @@ class ScanServiceTest {
     }
 
     @Test
-    void aScan_asksForTheWindow_pageByPage_andRemindsForEveryPrescription() {
+    void aScan_asksForTheWindow_pageByPage_andPublishesAnEventForEveryPrescription() {
         pages = List.of(List.of(item(1, "2026-12-06", "REFILL_DUE"), item(2, "2026-12-03", "REFILL_DUE")),
                 List.of(item(3, "2026-11-28", "RENEWAL_NEEDED")));
 
@@ -93,9 +91,12 @@ class ScanServiceTest {
 
         assertThat(windows).containsExactly("2026-11-19..2026-12-10 page 0 size 2", "2026-11-19..2026-12-10 page 1 size 2");
         assertThat(calls).hasSize(3);
-        ReminderCall first = calls.get(0);
+        RefillDueEvent first = calls.get(0);
         assertThat(first.reason()).isEqualTo("REFILL_DUE");
         assertThat(first.dueDate()).isEqualTo("2026-12-06");
+        assertThat(first.prescriptionId().toString()).endsWith("1");
+        assertThat(first.pharmacyId()).isEqualTo(MUMBAI);
+        assertThat(first.refillsRemaining()).isEqualTo(2);
         assertThat(first.medicationName()).isEqualTo("Dolo 650");
         assertThat(first.pharmacyName()).isEqualTo("Sai Krupa Chemists");
         assertThat(first.pharmacyPhone()).isEqualTo("022-26401234");
@@ -103,7 +104,7 @@ class ScanServiceTest {
         assertThat(calls.get(2).reason()).isEqualTo("RENEWAL_NEEDED");
         assertThat(result.status()).isEqualTo("SUCCESS");
         assertThat(result.scanned()).isEqualTo(3);
-        assertThat(result.remindersSent()).isEqualTo(3);
+        assertThat(result.published()).isEqualTo(3);
     }
 
     @Test
@@ -144,70 +145,38 @@ class ScanServiceTest {
     }
 
     @Test
-    void theOutcomesAreCounted_sentDuplicateSkippedAndNotYet() {
-        pages = List.of(List.of(item(1, "2026-12-06", "REFILL_DUE"), item(2, "2026-12-06", "REFILL_DUE")),
-                List.of(item(3, "2026-12-06", "REFILL_DUE"), item(4, "2026-12-10", "REFILL_DUE")));
-        notifier = call -> switch (call.prescriptionId().toString().charAt(35)) {
-            case '1' -> new ReminderOutcome("LEAD", false, 1, 0, 0, 0);
-            case '2' -> new ReminderOutcome("LEAD", false, 0, 1, 0, 0);
-            case '3' -> new ReminderOutcome("LEAD", false, 0, 0, 1, 0);
-            default -> new ReminderOutcome(null, true, 0, 0, 0, 0);
-        };
-
-        RunResponse result = service.run(TODAY);
-
-        assertThat(result.remindersSent()).isEqualTo(1);
-        assertThat(result.duplicates()).isEqualTo(1);
-        assertThat(result.skipped()).isEqualTo(1);
-        assertThat(result.notYet()).isEqualTo(1);
-        assertThat(result.status()).isEqualTo("SUCCESS");
-        assertThat(saved.get(0).getRefillsFlagged()).isEqualTo(1);
-    }
-
-    @Test
-    void oneRejectedReminder_makesTheRunPartial_andTheScanGoesOn() {
+    void oneEventKafkaRefuses_makesTheRunPartial_andTheScanGoesOn() {
         pages = List.of(List.of(item(1, "2026-12-06", "REFILL_DUE"), item(2, "2026-12-06", "REFILL_DUE")));
-        notifier = call -> {
-            if (call.prescriptionId().toString().endsWith("1")) {
-                throw new ReminderRejectedException("notification-service refused the reminder (404)");
+        kafka = event -> {
+            if (event.prescriptionId().toString().endsWith("1")) {
+                throw new ServiceUnavailableException("Kafka did not take the refill-due event: timeout");
             }
-            return new ReminderOutcome("LEAD", false, 1, 0, 0, 0);
         };
 
         RunResponse result = service.run(TODAY);
 
         assertThat(result.status()).isEqualTo("PARTIAL");
         assertThat(result.failed()).isEqualTo(1);
-        assertThat(result.remindersSent()).isEqualTo(1);
-        assertThat(result.errorMessage()).contains("RX-1").contains("404");
+        assertThat(result.published()).isEqualTo(1);
+        assertThat(result.errorMessage()).contains("Kafka did not take");
         assertThat(saved.get(0).getStatus()).isEqualTo(SchedulerRun.RunStatus.PARTIAL);
+        assertThat(saved.get(0).getRefillsFlagged()).isEqualTo(1);
     }
 
     @Test
-    void aSenderFailureInsideNotificationService_isCountedAsFailed() {
-        pages = List.of(List.of(item(1, "2026-12-06", "REFILL_DUE")));
-        notifier = call -> new ReminderOutcome("LEAD", false, 0, 0, 0, 1);
-
-        RunResponse result = service.run(TODAY);
-
-        assertThat(result.failed()).isEqualTo(1);
-        assertThat(result.status()).isEqualTo("FAILED");
-    }
-
-    @Test
-    void notificationServiceDown_theScanStopsAfterThreeCallsInARow_andIsLoggedFailed() {
+    void kafkaDown_theScanStopsAfterThreeEventsInARow_andIsLoggedFailed() {
         pages = List.of(List.of(item(1, "2026-12-06", "REFILL_DUE"), item(2, "2026-12-06", "REFILL_DUE")),
                 List.of(item(3, "2026-12-06", "REFILL_DUE"), item(4, "2026-12-06", "REFILL_DUE")),
                 List.of(item(5, "2026-12-06", "REFILL_DUE")));
-        notifier = call -> {
-            throw new ServiceUnavailableException("notification-service cannot be reached");
+        kafka = event -> {
+            throw new ServiceUnavailableException("Kafka did not take the refill-due event: down");
         };
 
         RunResponse result = service.run(TODAY);
 
         assertThat(calls).hasSize(3);
         assertThat(result.status()).isEqualTo("FAILED");
-        assertThat(result.errorMessage()).contains("notification-service cannot be reached").contains("stopped after 3");
+        assertThat(result.errorMessage()).contains("Kafka did not take").contains("stopped after 3");
         assertThat(saved.get(0).getStatus()).isEqualTo(SchedulerRun.RunStatus.FAILED);
         assertThat(windows).hasSize(2);
     }
@@ -217,11 +186,10 @@ class ScanServiceTest {
         pages = List.of(List.of(item(1, "2026-12-06", "REFILL_DUE"), item(2, "2026-12-06", "REFILL_DUE")),
                 List.of(item(3, "2026-12-06", "REFILL_DUE"), item(4, "2026-12-06", "REFILL_DUE")),
                 List.of(item(5, "2026-12-06", "REFILL_DUE")));
-        notifier = call -> {
-            if (call.prescriptionId().toString().endsWith("3")) {
-                return new ReminderOutcome("LEAD", false, 1, 0, 0, 0);
+        kafka = event -> {
+            if (!event.prescriptionId().toString().endsWith("3")) {
+                throw new ServiceUnavailableException("Kafka did not take the refill-due event: slow");
             }
-            throw new ServiceUnavailableException("notification-service answered 503");
         };
 
         RunResponse result = service.run(TODAY);
@@ -267,7 +235,7 @@ class ScanServiceTest {
     }
 
     @Test
-    void aScanForAnotherDay_usesThatDayForTheWindowAndTheMessage() {
+    void aScanForAnotherDay_usesThatDayForTheWindowAndTheEvent() {
         pages = List.of(List.of(item(1, "2026-12-06", "REFILL_DUE")));
 
         service.run(LocalDate.of(2026, 12, 6));
@@ -285,13 +253,12 @@ class ScanServiceTest {
     void aSecondScanWhileOneRuns_isRefused_andTheFlagIsFreedAfterwards() {
         pages = List.of(List.of(item(1, "2026-12-06", "REFILL_DUE")));
         List<Throwable> inner = new ArrayList<>();
-        notifier = call -> {
+        kafka = event -> {
             try {
                 service.run(TODAY);
             } catch (RuntimeException e) {
                 inner.add(e);
             }
-            return new ReminderOutcome("LEAD", false, 1, 0, 0, 0);
         };
 
         service.run(TODAY);
@@ -299,20 +266,20 @@ class ScanServiceTest {
         assertThat(inner).hasSize(1);
         assertThat(inner.get(0)).isInstanceOf(ConflictException.class);
         // The flag is free again: a later scan runs.
-        notifier = call -> new ReminderOutcome("LEAD", false, 1, 0, 0, 0);
+        kafka = event -> { };
         assertThat(service.run(TODAY).status()).isEqualTo("SUCCESS");
     }
 
     @Test
     void theFlagIsFreedEvenWhenTheScanBlowsUp() {
         pages = List.of(List.of(item(1, "2026-12-06", "REFILL_DUE")));
-        notifier = call -> {
+        kafka = event -> {
             throw new IllegalStateException("bug");
         };
 
         assertThatThrownBy(() -> service.run(TODAY)).isInstanceOf(IllegalStateException.class);
 
-        notifier = call -> new ReminderOutcome("LEAD", false, 1, 0, 0, 0);
+        kafka = event -> { };
         assertThat(service.run(TODAY).status()).isEqualTo("SUCCESS");
     }
 }

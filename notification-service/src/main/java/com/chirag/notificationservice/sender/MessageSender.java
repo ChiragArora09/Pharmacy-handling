@@ -2,8 +2,8 @@ package com.chirag.notificationservice.sender;
 
 import com.chirag.notificationservice.entity.NotificationLog;
 
-// Hands one message to the outside world. Step 4 has only the log-only sender; Step 5 adds email through Mailpit
-// behind this same interface, so nothing else changes.
+// Hands one message to the outside world. SmtpSender sends email (Mailpit while you build); LogOnlySender only logs.
+// app.mail.sender chooses which one runs.
 // Throws a RuntimeException when the message could not be delivered.
 public interface MessageSender {
 
