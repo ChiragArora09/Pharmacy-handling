@@ -95,7 +95,7 @@ public class StockService {
 
     // Every change, even a repeat of the same status, writes a pharmacy.stock-updated event to the outbox (same transaction).
     // The key is the pharmacy and the drug, so the latest event per pharmacy and drug can be kept (the topic is compacted).
-    private void publish(PharmacyStock stock) {
+    void publish(PharmacyStock stock) {
         UUID pharmacyId = stock.getPharmacy().getPharmacyId();
         StockUpdatedEvent event = new StockUpdatedEvent(pharmacyId, stock.getDrugKey(), stock.getStockStatus().name(),
                 stock.getUpdatedAt().atZone(clock.getZone()).toInstant().toString());

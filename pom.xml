@@ -30,6 +30,8 @@
         <module>pharmacy-service</module>
         <module>refill-scheduler-service</module>
         <module>notification-service</module>
+        <module>availability-service</module>
+        <module>api-gateway</module>
     </modules>
 
     <dependencyManagement>

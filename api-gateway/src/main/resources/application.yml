@@ -1,0 +1,85 @@
+server:
+  port: 8080
+
+spring:
+  application:
+    name: api-gateway
+  data:
+    redis:
+      # The Redis from docker-compose.yml. It holds the rate limit counters.
+      host: localhost
+      port: 6379
+      timeout: 2s
+      connect-timeout: 2s
+  cloud:
+    gateway:
+      httpclient:
+        connect-timeout: 2000
+        response-timeout: 15s
+      # The browser app (npm run dev) is allowed to call the gateway directly. Nobody else's website is.
+      globalcors:
+        add-to-simple-url-handler-mapping: true
+        cors-configurations:
+          '[/**]':
+            allowedOrigins:
+              - http://localhost:5173
+              - http://127.0.0.1:5173
+            allowedMethods: [GET, POST, PUT, PATCH, DELETE, OPTIONS]
+            allowedHeaders: [Authorization, Content-Type, X-Correlation-Id]
+            exposedHeaders: [X-Correlation-Id, Retry-After]
+            maxAge: 3600
+      # Which path goes to which service. The service addresses can be changed with environment variables
+      # (the Docker setup in a later step uses that). There is deliberately NO route for /internal/**.
+      routes:
+        - id: patient-service
+          uri: ${PATIENT_SERVICE_URL:http://localhost:8081}
+          predicates:
+            - Path=/api/v1/auth/**,/api/v1/patients/**
+        - id: prescription-service
+          uri: ${PRESCRIPTION_SERVICE_URL:http://localhost:8082}
+          predicates:
+            - Path=/api/v1/prescriptions/**,/api/v1/medications/**,/api/v1/prescribers/**,/api/v1/renewals/**
+        - id: pharmacy-service
+          uri: ${PHARMACY_SERVICE_URL:http://localhost:8083}
+          predicates:
+            - Path=/api/v1/fills/**,/api/v1/stock/**,/api/v1/pharmacies/**
+        - id: notification-service
+          uri: ${NOTIFICATION_SERVICE_URL:http://localhost:8085}
+          predicates:
+            - Path=/api/v1/notifications/**
+        - id: availability-service
+          uri: ${AVAILABILITY_SERVICE_URL:http://localhost:8086}
+          predicates:
+            - Path=/api/v1/search/**
+        # The operator screen runs the scheduler's jobs. Those live under /internal in the service, which the gateway
+        # never exposes, so this one route maps a public path onto it. The guard filter lets only the ADMIN login in.
+        - id: operator-scheduler
+          uri: ${SCHEDULER_SERVICE_URL:http://localhost:8084}
+          predicates:
+            - Path=/api/v1/operator/scheduler/**
+          filters:
+            - RewritePath=/api/v1/operator/scheduler(?<segment>/?.*), /internal/scheduler$\{segment}
+
+# Only the health check is shown. Details are off, so it says UP or DOWN and nothing about the system.
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health
+  endpoint:
+    health:
+      show-details: never
+
+app:
+  security:
+    jwt:
+      # Comes from the JWT_SECRET environment variable. It must be the same text in every service.
+      secret: ${JWT_SECRET:}
+  gateway:
+    limits:
+      # Refill requests per patient per hour.
+      refills-per-hour: 5
+      # Searches (Find nearby) per patient per minute.
+      searches-per-minute: 30
+      # Logins per address per minute. Stops password guessing.
+      logins-per-minute: 20

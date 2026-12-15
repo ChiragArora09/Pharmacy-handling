@@ -60,3 +60,22 @@ app:
     # sender: smtp sends the mail; sender: log only writes it to the log.
     sender: smtp
     from: "Refill Sync <noreply@refillsync.local>"
+
+# Health check for monitoring: GET /actuator/health says UP or DOWN and nothing else. No other actuator page is switched on.
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health
+  endpoint:
+    health:
+      show-details: never
+  health:
+    # A mail server that is down is handled by the delivery log (the message is retried), so it must not make the service DOWN.
+    mail:
+      enabled: false
+
+logging:
+  pattern:
+    # Every log line shows the correlation id of the request (or event) being handled. It is empty for background work.
+    level: "%5p [%X{correlationId:-}]"

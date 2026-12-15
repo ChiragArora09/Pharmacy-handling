@@ -1,0 +1,53 @@
+server:
+  port: 8086
+
+spring:
+  application:
+    name: availability-service
+  kafka:
+    # The broker from docker-compose.yml, reached from services running on your computer.
+    bootstrap-servers: localhost:9092
+    consumer:
+      group-id: availability-service
+      # A first start reads the topics from the beginning.
+      auto-offset-reset: earliest
+  data:
+    redis:
+      # The Redis from docker-compose.yml. A search waits at most 2 seconds for it, then answers "try again".
+      host: localhost
+      port: 6379
+      timeout: 2s
+      connect-timeout: 2s
+
+app:
+  security:
+    jwt:
+      # Comes from the JWT_SECRET environment variable. It must be the same text in every service.
+      secret: ${JWT_SECRET:}
+  events:
+    # A failing consumer tries again this many times, this far apart, then the event goes to the dead-letter topic.
+    retries: 4
+    retry-interval-ms: 1000
+  availability:
+    # A stock status that its pharmacy has not confirmed for this long is shown as "unconfirmed".
+    # To test it, set 1 for one minute, restart the service, wait a minute, search. Then set it back to 1440.
+    freshness-minutes: 1440
+    # How often the service checks that the index is complete (the marker key is in Redis).
+    rebuild-check-ms: 2000
+    # The longest a rebuild may take before it stops and tries again.
+    rebuild-timeout-seconds: 60
+
+# Health check for monitoring: GET /actuator/health says UP or DOWN and nothing else. No other actuator page is switched on.
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health
+  endpoint:
+    health:
+      show-details: never
+
+logging:
+  pattern:
+    # Every log line shows the correlation id of the request (or event) being handled. It is empty for background work.
+    level: "%5p [%X{correlationId:-}]"

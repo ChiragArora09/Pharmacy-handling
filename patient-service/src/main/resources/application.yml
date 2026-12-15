@@ -36,3 +36,18 @@ app:
       expiry-minutes: 60
     # Paths that need no login token. Everything else needs one.
     public-paths: /api/v1/auth/register,/api/v1/auth/login
+
+# Health check for monitoring: GET /actuator/health says UP or DOWN and nothing else. No other actuator page is switched on.
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health
+  endpoint:
+    health:
+      show-details: never
+
+logging:
+  pattern:
+    # Every log line shows the correlation id of the request (or event) being handled. It is empty for background work.
+    level: "%5p [%X{correlationId:-}]"

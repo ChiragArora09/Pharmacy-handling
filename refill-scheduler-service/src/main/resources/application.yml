@@ -58,3 +58,18 @@ app:
     max-consecutive-failures: 3
     # Every day at 07:00 India time. Set to "-" to switch the daily scan off.
     cron: "0 0 7 * * *"
+
+# Health check for monitoring: GET /actuator/health says UP or DOWN and nothing else. No other actuator page is switched on.
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health
+  endpoint:
+    health:
+      show-details: never
+
+logging:
+  pattern:
+    # Every log line shows the correlation id of the request (or event) being handled. It is empty for background work.
+    level: "%5p [%X{correlationId:-}]"

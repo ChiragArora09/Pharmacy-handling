@@ -4,7 +4,7 @@ A backend system that reminds patients when a prescription is due for a refill, 
 refill at their pharmacy, and tracks the fill from request to pickup. A planned search lets a traveller
 find nearby pharmacies that have a medicine in stock.
 
-Java 21, Spring Boot 3.3, MySQL 8, Flyway, JWT, Kafka (Docker), Mailpit for test email. Redis and Azure are planned (see Roadmap).
+Java 21, Spring Boot 3.3, MySQL 8, Flyway, JWT, Kafka and Redis (Docker), Mailpit for test email. Azure is planned (see Roadmap).
 All data is synthetic and Indian in flavour: Dolo 650, Glycomet, pharmacies in Mumbai, Delhi, Bengaluru,
 Chennai and Hyderabad.
 
@@ -21,6 +21,8 @@ event is lost).
 | `prescription-service` | 8082 | Prescriptions, medicine catalogue, prescribers, refill eligibility, next due date |
 | `pharmacy-service` | 8083 | Refill requests, fill status tracking, pharmacy stock, stale-fill job |
 | `refill-scheduler-service` | 8084 | Daily scan for due refills (07:00 India time, or on demand): publishes a `refill.due` event for each, run log |
+| `api-gateway` | 8080 | The single entry point: login token check, never exposes `/internal`, rate limits (refill requests, searches, logins) counted in Redis, a correlation id on every request, routes by path to the services |
+| `availability-service` | 8086 | Nearby medicine search: keeps a Redis geo index filled from pharmacy and stock events, rebuilds it from Kafka when empty, answers by distance with open-now and last-confirmed |
 | `notification-service` | 8085 | Reads `refill.due` and `fill.status-changed` events; reminder stages, message templates, repeat protection, real email through SMTP, delivery log and history |
 | `common-security` | n/a | Shared library: JWT issue and check, roles, `CurrentUser` |
 | `common-events` | n/a | Shared library: event envelope, the four topics, JSON codec, retry and dead-letter rule |
@@ -52,6 +54,14 @@ event is lost).
   fails or is cancelled, record the fill when it is picked up) and by notification-service (email when ready for
   pickup, out of stock or failed). Each consumer skips an event it has already seen. An event that keeps failing is
   copied to a dead-letter topic (`<topic>.DLT`) so it never blocks the ones behind it.
+- **Gateway.** The web app calls only api-gateway (port 8080). It checks the login token, answers 404 for every
+  `/internal` path, limits refill requests (5 per patient per hour), searches (30 per patient per minute) and logins
+  (20 per address per minute) with counters in Redis, and gives each request a correlation id that appears in the
+  logs of every service and in the events the request causes. Each service has a `/actuator/health` check.
+- **Nearby search.** availability-service reads `pharmacy.updated` and `pharmacy.stock-updated` into a Redis geo index
+  (one geo set per medicine, a hash per pharmacy). A search returns pharmacies by distance with open-now (in the
+  pharmacy's time zone) and last-confirmed; stock not confirmed for 24 hours is shown as unconfirmed. Events with an
+  older version are ignored. If Redis is empty the service says it is rebuilding and replays the Kafka topics.
 - **Stock.** Pharmacies set each medicine to In stock, Low or Out, with a version check, one drug or up to 50 at once (all or nothing).
 - **Medicine search.** Any logged-in person can ask which pharmacies within a distance (up to 50 km) of a point say a medicine is In stock or Low, nearest first, with the time each pharmacy last confirmed it. A pharmacy that says Out, or never said anything, is not listed.
 - **Pharmacy directory.** List and search pharmacies by city, name or PIN code, see weekly hours and "open now" (worked out in the pharmacy's own time zone), or find the nearest ones to a latitude and longitude.
@@ -68,10 +78,10 @@ event is lost).
 Needs JDK 21, Maven, MySQL 8.
 
 1. Create the databases and users: `create-databases.sql` (use `reset-databases.sql` to start clean).
-   Start Kafka and the test mail inbox: `docker compose up -d` (needs Docker Desktop). Mailpit shows every email at http://localhost:8025, Kafka UI at http://localhost:8090.
+   Start Kafka, Redis and the test mail inbox: `docker compose up -d` (needs Docker Desktop). Mailpit shows every email at http://localhost:8025, Kafka UI at http://localhost:8090.
 2. Set environment variables: `DB_PASSWORD` and `JWT_SECRET` (at least 32 characters, never commit it).
 3. Start the services from your IDE or with `mvn -pl <service> spring-boot:run`.
-4. Open Swagger, for example `http://localhost:8081/swagger-ui.html` (ports 8081 to 8085).
+4. Open Swagger, for example `http://localhost:8081/swagger-ui.html` (ports 8081 to 8086; the web app uses the gateway on 8080).
 5. Web app: it lives in its own repository, `prescription-refill-UI` (React, Vite). Start the services above, then follow that repository's README.
 
 Flyway creates the tables and loads the demo data on first start. Demo login:
@@ -87,6 +97,5 @@ checks, idempotent refill requests, the circuit breaker and the access rules.
 
 ## Roadmap
 
-- Traveller search at scale: move the medicine search into a Redis-backed availability-service (a database-backed version already runs inside pharmacy-service)
-- API gateway, Testcontainers integration tests
+- Testcontainers integration tests and the acceptance tests
 - Docker, CI and Azure deployment

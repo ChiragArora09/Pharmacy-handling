@@ -4,6 +4,7 @@
 #   Kafka      localhost:9092  the message broker (KRaft mode: one container, no ZooKeeper)
 #   Kafka UI   http://localhost:8090  see topics and messages (8080 is kept for the gateway)
 #   Mailpit    http://localhost:8025  the test inbox that shows every email the system sends (SMTP on 1025)
+#   Redis      localhost:6379  the search index of availability-service (only a copy: it is rebuilt from Kafka, so no volume)
 services:
   kafka:
     image: apache/kafka:3.8.0
@@ -47,6 +48,12 @@ services:
     ports:
       - "8025:8025"
       - "1025:1025"
+
+  redis:
+    image: redis:7.4
+    container_name: refill-redis
+    ports:
+      - "6379:6379"
 
 volumes:
   kafka-data:

@@ -15,6 +15,7 @@ import org.springframework.boot.autoconfigure.condition.ConditionalOnWebApplicat
 import org.springframework.boot.autoconfigure.security.oauth2.resource.servlet.OAuth2ResourceServerAutoConfiguration;
 import org.springframework.boot.autoconfigure.security.servlet.SecurityAutoConfiguration;
 import org.springframework.boot.autoconfigure.security.servlet.UserDetailsServiceAutoConfiguration;
+import org.springframework.boot.web.servlet.FilterRegistrationBean;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.core.Ordered;
@@ -50,8 +51,9 @@ public class CommonSecurityAutoConfiguration {
 
     static final String DEFAULT_ISSUER = "prescription-refill-system";
 
-    // Open to everyone: the Swagger pages and Spring's error page.
-    static final String[] ALWAYS_PUBLIC = {"/v3/api-docs/**", "/swagger-ui/**", "/swagger-ui.html", "/error"};
+    // Open to everyone: the Swagger pages, Spring's error page and the health check (it says UP or DOWN and nothing else).
+    static final String[] ALWAYS_PUBLIC = {"/v3/api-docs/**", "/swagger-ui/**", "/swagger-ui.html", "/error",
+            "/actuator/health", "/actuator/health/**"};
 
     @Bean
     @ConditionalOnMissingBean
@@ -68,6 +70,14 @@ public class CommonSecurityAutoConfiguration {
             @Value("${app.security.jwt.issuer:" + DEFAULT_ISSUER + "}") String issuer,
             ObjectProvider<Clock> clock) {
         return new JwtIssuer(JwtSecret.toKey(secret), issuer, clock.getIfAvailable(Clock::systemUTC));
+    }
+
+    // Runs before the security filters, so even a refused (401, 403) request has its correlation id in the log.
+    @Bean
+    public FilterRegistrationBean<CorrelationIdFilter> correlationIdFilter() {
+        FilterRegistrationBean<CorrelationIdFilter> registration = new FilterRegistrationBean<>(new CorrelationIdFilter());
+        registration.setOrder(Ordered.HIGHEST_PRECEDENCE);
+        return registration;
     }
 
     @Bean

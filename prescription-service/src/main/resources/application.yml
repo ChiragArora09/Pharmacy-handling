@@ -46,3 +46,18 @@ app:
     # A failing consumer tries again this many times, this far apart, then the event goes to the dead-letter topic.
     retries: 4
     retry-interval-ms: 1000
+
+# Health check for monitoring: GET /actuator/health says UP or DOWN and nothing else. No other actuator page is switched on.
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health
+  endpoint:
+    health:
+      show-details: never
+
+logging:
+  pattern:
+    # Every log line shows the correlation id of the request (or event) being handled. It is empty for background work.
+    level: "%5p [%X{correlationId:-}]"
