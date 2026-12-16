@@ -1,8 +1,10 @@
 package com.chirag.apigateway.filter;
 
 import com.chirag.apigateway.rules.Caller;
+import com.chirag.apigateway.rules.ClientAddress;
 import com.chirag.apigateway.rules.RateRule;
 import com.chirag.apigateway.rules.RateRules;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.cloud.gateway.filter.GatewayFilterChain;
 import org.springframework.cloud.gateway.filter.GlobalFilter;
 import org.springframework.core.Ordered;
@@ -22,11 +24,14 @@ public class RateLimitFilter implements GlobalFilter, Ordered {
     private final RateRules rules;
     private final RateLimiter limiter;
     private final Clock clock;
+    private final boolean trustForwardedFor;
 
-    public RateLimitFilter(RateRules rules, RateLimiter limiter, Clock clock) {
+    public RateLimitFilter(RateRules rules, RateLimiter limiter, Clock clock,
+                           @Value("${app.gateway.trust-forwarded-for:false}") boolean trustForwardedFor) {
         this.rules = rules;
         this.limiter = limiter;
         this.clock = clock;
+        this.trustForwardedFor = trustForwardedFor;
     }
 
     @Override
@@ -38,7 +43,7 @@ public class RateLimitFilter implements GlobalFilter, Ordered {
         if (rule.isEmpty()) {
             return chain.filter(exchange);
         }
-        String who = whoIsCounted(exchange, rule.get());
+        String who = whoIsCounted(exchange, rule.get(), trustForwardedFor);
         return limiter.hit(rule.get(), who).flatMap(decision -> {
             if (decision.allowed()) {
                 return chain.filter(exchange);
@@ -49,13 +54,15 @@ public class RateLimitFilter implements GlobalFilter, Ordered {
         });
     }
 
-    private static String whoIsCounted(ServerWebExchange exchange, RateRule rule) {
+    private static String whoIsCounted(ServerWebExchange exchange, RateRule rule, boolean trustForwardedFor) {
         Caller caller = exchange.getAttribute(GatewayGuardFilter.CALLER);
         if (rule.subject() == RateRule.Subject.USER && caller != null) {
             return caller.rateKey();
         }
         var address = exchange.getRequest().getRemoteAddress();
-        return address == null || address.getAddress() == null ? "unknown" : address.getAddress().getHostAddress();
+        String connection = address == null || address.getAddress() == null ? null : address.getAddress().getHostAddress();
+        String forwarded = exchange.getRequest().getHeaders().getFirst("X-Forwarded-For");
+        return ClientAddress.of(forwarded, connection, trustForwardedFor);
     }
 
     @Override

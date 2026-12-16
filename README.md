@@ -90,12 +90,33 @@ Flyway creates the tables and loads the demo data on first start. Demo login:
 
 `check-seed.sql` checks that the seed data loaded correctly.
 
+## Run everything in Docker
+
+One command starts MySQL, Kafka, Redis, Mailpit, the seven services and the web app. Only the gateway (8080) and the
+web app (5173) are open to your computer; the services talk to each other on a private Docker network.
+
+```
+docker compose -f docker-compose.yml -f docker-compose.full.yml up -d --build
+```
+
+Needs `JWT_SECRET` and `DB_PASSWORD` (environment variables or a `.env` file, see `.env.example`) and the web app
+repository next to this folder (or set `UI_PATH`). Then open http://localhost:5173 and run `.\scripts\smoke-test.ps1`.
+One `Dockerfile` builds every service (`--build-arg MODULE=... PORT=...`); each image runs as a normal user and reports
+its own health. Settings that differ between a laptop and Docker (database host, Kafka address, service addresses)
+are environment variables with laptop defaults, so the same code runs in both.
+
 ## Tests
 
 `mvn test` runs the unit tests for every module, including the status-move table, optimistic-version
 checks, idempotent refill requests, the circuit breaker and the access rules.
 
+`mvn verify` also runs the acceptance tests (`*IT.java`). They start real MySQL, Kafka and Redis in Docker
+(Testcontainers) and throw them away afterwards. GitHub Actions (`.github/workflows/ci.yml`) runs `mvn verify`,
+builds every Docker image and checks the compose files on each push. Docker Desktop must be running; without Docker they are skipped.
+The seven checks: one open fill under 100 simultaneous taps, the outbox (nothing lost, nothing half-saved),
+a repeated "picked up" event, an older stock event arriving late, a wiped Redis rebuilt from Kafka,
+who may see which fill, and one reminder for a repeated scan.
+
 ## Roadmap
 
-- Testcontainers integration tests and the acceptance tests
-- Docker, CI and Azure deployment
+- Azure deployment

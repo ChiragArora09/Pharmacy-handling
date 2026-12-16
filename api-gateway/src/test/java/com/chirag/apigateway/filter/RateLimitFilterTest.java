@@ -41,7 +41,8 @@ class RateLimitFilterTest {
     }
 
     private final MemoryLimiter limiter = new MemoryLimiter();
-    private final RateLimitFilter filter = new RateLimitFilter(RateRules.standard(5, 30, 20), limiter, CLOCK);
+    private final RateLimitFilter filter = new RateLimitFilter(RateRules.standard(5, 30, 20), limiter, CLOCK, false);
+    private final RateLimitFilter behindProxy = new RateLimitFilter(RateRules.standard(5, 30, 20), limiter, CLOCK, true);
 
     private MockServerWebExchange patientExchange(MockServerHttpRequest request, String patientId) {
         MockServerWebExchange exchange = MockServerWebExchange.from(request);
@@ -108,5 +109,23 @@ class RateLimitFilterTest {
                 .remoteAddress(new InetSocketAddress("203.0.113.7", 5555)).build());
         filter.filter(exchange, new FilterTestSupport().chain).block();
         assertEquals(List.of("login:203.0.113.7"), limiter.who);
+    }
+
+    @Test
+    void forwardedAddressIsIgnoredWhenNotTrusted() {
+        MockServerWebExchange exchange = MockServerWebExchange.from(MockServerHttpRequest.post("/api/v1/auth/login")
+                .header("X-Forwarded-For", "198.51.100.1")
+                .remoteAddress(new InetSocketAddress("203.0.113.7", 5555)).build());
+        filter.filter(exchange, new FilterTestSupport().chain).block();
+        assertEquals(List.of("login:203.0.113.7"), limiter.who);
+    }
+
+    @Test
+    void forwardedAddressIsUsedBehindAProxy() {
+        MockServerWebExchange exchange = MockServerWebExchange.from(MockServerHttpRequest.post("/api/v1/auth/login")
+                .header("X-Forwarded-For", "198.51.100.1")
+                .remoteAddress(new InetSocketAddress("172.18.0.9", 5555)).build());
+        behindProxy.filter(exchange, new FilterTestSupport().chain).block();
+        assertEquals(List.of("login:198.51.100.1"), limiter.who);
     }
 }

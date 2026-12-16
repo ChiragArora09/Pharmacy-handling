@@ -1,0 +1,143 @@
+# The whole system in Docker: MySQL, the seven services and the web app, on top of Kafka, Redis and Mailpit.
+#
+# Start (build the first time, 5 to 10 minutes):
+#   docker compose -f docker-compose.yml -f docker-compose.full.yml up -d --build
+# Stop:  docker compose -f docker-compose.yml -f docker-compose.full.yml stop
+# Delete everything including the database:  docker compose -f docker-compose.yml -f docker-compose.full.yml down -v
+#
+# Open the web app at http://localhost:5173
+#   Gateway     http://localhost:8080   the only service port open to your computer (the other services are private)
+#   Mailpit     http://localhost:8025   the test inbox
+#   Kafka UI    http://localhost:8090
+#   MySQL       localhost:3307          the Docker database (your own MySQL on 3306 is not touched)
+#
+# Needs two values: JWT_SECRET and DB_PASSWORD. Set them as environment variables or in a ".env" file (see .env.example).
+# Stop the services you started from IntelliJ first, or port 8080 is taken.
+# Docker Desktop needs about 6 GB of memory (Settings > Resources).
+
+x-service: &service
+  restart: on-failure
+  mem_limit: 512m
+  depends_on:
+    mysql:
+      condition: service_healthy
+    kafka:
+      condition: service_healthy
+    redis:
+      condition: service_healthy
+
+x-common-env: &common-env
+  JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET (see .env.example)}
+  DB_HOST: mysql
+  DB_USERNAME: root
+  DB_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD (see .env.example)}
+  KAFKA_BOOTSTRAP_SERVERS: kafka:29092
+  REDIS_HOST: redis
+  MAIL_HOST: mailpit
+  PATIENT_SERVICE_URL: http://patient-service:8081
+  PRESCRIPTION_SERVICE_URL: http://prescription-service:8082
+  PHARMACY_SERVICE_URL: http://pharmacy-service:8083
+
+services:
+  kafka:
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:9092 > /dev/null 2>&1"]
+      interval: 10s
+      timeout: 10s
+      retries: 12
+      start_period: 20s
+
+  redis:
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  mysql:
+    image: mysql:8.0
+    container_name: refill-mysql
+    ports:
+      - "3307:3306"
+    environment:
+      MYSQL_ROOT_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD (see .env.example)}
+    volumes:
+      - mysql-data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h localhost -p$$MYSQL_ROOT_PASSWORD --silent"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 20s
+
+  patient-service:
+    <<: *service
+    build: { context: ., args: { MODULE: patient-service, PORT: "8081" } }
+    image: refill/patient-service
+    environment: *common-env
+
+  prescription-service:
+    <<: *service
+    build: { context: ., args: { MODULE: prescription-service, PORT: "8082" } }
+    image: refill/prescription-service
+    environment: *common-env
+
+  pharmacy-service:
+    <<: *service
+    build: { context: ., args: { MODULE: pharmacy-service, PORT: "8083" } }
+    image: refill/pharmacy-service
+    environment: *common-env
+
+  refill-scheduler-service:
+    <<: *service
+    build: { context: ., args: { MODULE: refill-scheduler-service, PORT: "8084" } }
+    image: refill/refill-scheduler-service
+    environment: *common-env
+
+  notification-service:
+    <<: *service
+    build: { context: ., args: { MODULE: notification-service, PORT: "8085" } }
+    image: refill/notification-service
+    environment: *common-env
+
+  availability-service:
+    <<: *service
+    build: { context: ., args: { MODULE: availability-service, PORT: "8086" } }
+    image: refill/availability-service
+    environment: *common-env
+
+  api-gateway:
+    <<: *service
+    build: { context: ., args: { MODULE: api-gateway, PORT: "8080" } }
+    image: refill/api-gateway
+    ports:
+      - "8080:8080"
+    environment:
+      <<: *common-env
+      NOTIFICATION_SERVICE_URL: http://notification-service:8085
+      AVAILABILITY_SERVICE_URL: http://availability-service:8086
+      SCHEDULER_SERVICE_URL: http://refill-scheduler-service:8084
+      # The web app's nginx is the only way in and it writes the caller's address itself.
+      TRUST_FORWARDED_FOR: "true"
+
+  web:
+    # The web app lives in its own folder/repository. Change UI_PATH if it is not next to this folder.
+    build:
+      context: ${UI_PATH:-../prescription-refill-UI}
+      args:
+        # Optional map key, see the web app's .env.example. Empty means plain OpenStreetMap tiles.
+        VITE_CARTO_API_KEY: ${VITE_CARTO_API_KEY:-}
+    image: refill/web
+    container_name: refill-web
+    restart: on-failure
+    mem_limit: 128m
+    ports:
+      - "5173:8080"
+    environment:
+      API_UPSTREAM: http://api-gateway:8080
+    depends_on:
+      api-gateway:
+        condition: service_healthy
+
+volumes:
+  mysql-data:

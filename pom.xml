@@ -72,6 +72,23 @@
     </dependencyManagement>
 
     <build>
+        <!-- Slow tests that start real MySQL, Kafka and Redis in Docker are named *IT.java.
+             "mvn test" skips them. "mvn verify" runs them (failsafe). Without Docker they are skipped, not failed. -->
+        <plugins>
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-failsafe-plugin</artifactId>
+                <version>3.2.5</version>
+                <executions>
+                    <execution>
+                        <goals>
+                            <goal>integration-test</goal>
+                            <goal>verify</goal>
+                        </goals>
+                    </execution>
+                </executions>
+            </plugin>
+        </plugins>
         <pluginManagement>
             <plugins>
                 <!-- Spring Boot's starter-parent normally does these two things for you.
@@ -93,4 +110,29 @@
         </pluginManagement>
     </build>
 
+
+    <profiles>
+        <!-- "mvn package -Pdocker" turns each service into one runnable jar (the Dockerfile uses this).
+             Without it, "mvn package" makes a plain jar, which is all IntelliJ and the tests need. -->
+        <profile>
+            <id>docker</id>
+            <build>
+                <pluginManagement>
+                    <plugins>
+                        <plugin>
+                            <groupId>org.springframework.boot</groupId>
+                            <artifactId>spring-boot-maven-plugin</artifactId>
+                            <executions>
+                                <execution>
+                                    <goals>
+                                        <goal>repackage</goal>
+                                    </goals>
+                                </execution>
+                            </executions>
+                        </plugin>
+                    </plugins>
+                </pluginManagement>
+            </build>
+        </profile>
+    </profiles>
 </project>

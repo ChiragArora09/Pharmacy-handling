@@ -1,0 +1,9 @@
+**/target
+**/.idea
+**/*.iml
+.git
+.github
+.env
+*.zip
+*.md
+docker-compose*.yml

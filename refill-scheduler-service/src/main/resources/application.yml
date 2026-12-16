@@ -5,13 +5,13 @@ spring:
   application:
     name: refill-scheduler-service
   datasource:
-    url: jdbc:mysql://localhost:3306/scheduler_db?createDatabaseIfNotExist=true&useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC
+    url: jdbc:mysql://${DB_HOST:localhost}:${DB_PORT:3306}/scheduler_db?createDatabaseIfNotExist=true&useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC
     username: ${DB_USERNAME:root}
     password: ${DB_PASSWORD:root}
     driver-class-name: com.mysql.cj.jdbc.Driver
   kafka:
     # The broker from docker-compose.yml, reached from services running on your computer.
-    bootstrap-servers: localhost:9092
+    bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:9092}
     producer:
       acks: all
       # Fail fast when Kafka is down instead of waiting a minute.
@@ -40,9 +40,9 @@ app:
       secret: ${JWT_SECRET:}
   clients:
     prescription-service:
-      base-url: http://localhost:8082
+      base-url: ${PRESCRIPTION_SERVICE_URL:http://localhost:8082}
     pharmacy-service:
-      base-url: http://localhost:8083
+      base-url: ${PHARMACY_SERVICE_URL:http://localhost:8083}
     connect-timeout-ms: 2000
     read-timeout-ms: 5000
   events:

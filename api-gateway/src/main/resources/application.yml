@@ -7,8 +7,8 @@ spring:
   data:
     redis:
       # The Redis from docker-compose.yml. It holds the rate limit counters.
-      host: localhost
-      port: 6379
+      host: ${REDIS_HOST:localhost}
+      port: ${REDIS_PORT:6379}
       timeout: 2s
       connect-timeout: 2s
   cloud:
@@ -76,6 +76,8 @@ app:
       # Comes from the JWT_SECRET environment variable. It must be the same text in every service.
       secret: ${JWT_SECRET:}
   gateway:
+    # true only when a proxy you control (the web app's nginx, Azure's ingress) is the only way in and sets X-Forwarded-For.
+    trust-forwarded-for: ${TRUST_FORWARDED_FOR:false}
     limits:
       # Refill requests per patient per hour.
       refills-per-hour: 5

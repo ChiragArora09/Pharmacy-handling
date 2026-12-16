@@ -5,13 +5,13 @@ spring:
   application:
     name: prescription-service
   datasource:
-    url: jdbc:mysql://localhost:3306/prescription_db?createDatabaseIfNotExist=true&useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC
+    url: jdbc:mysql://${DB_HOST:localhost}:${DB_PORT:3306}/prescription_db?createDatabaseIfNotExist=true&useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC
     username: ${DB_USERNAME:root}
     password: ${DB_PASSWORD:root}
     driver-class-name: com.mysql.cj.jdbc.Driver
   kafka:
     # The broker from docker-compose.yml, reached from services running on your computer.
-    bootstrap-servers: localhost:9092
+    bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:9092}
     consumer:
       group-id: prescription-service
       # A service that starts after events were sent still reads them from the beginning.
@@ -37,7 +37,7 @@ app:
       secret: ${JWT_SECRET:}
   clients:
     patient-service:
-      base-url: http://localhost:8081
+      base-url: ${PATIENT_SERVICE_URL:http://localhost:8081}
       connect-timeout-ms: 2000
       read-timeout-ms: 3000
       failure-threshold: 3

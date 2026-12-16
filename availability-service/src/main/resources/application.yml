@@ -6,7 +6,7 @@ spring:
     name: availability-service
   kafka:
     # The broker from docker-compose.yml, reached from services running on your computer.
-    bootstrap-servers: localhost:9092
+    bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:9092}
     consumer:
       group-id: availability-service
       # A first start reads the topics from the beginning.
@@ -14,8 +14,8 @@ spring:
   data:
     redis:
       # The Redis from docker-compose.yml. A search waits at most 2 seconds for it, then answers "try again".
-      host: localhost
-      port: 6379
+      host: ${REDIS_HOST:localhost}
+      port: ${REDIS_PORT:6379}
       timeout: 2s
       connect-timeout: 2s
 
