@@ -1,9 +1,19 @@
 # Quick check of the whole system running in Docker (docker-compose.full.yml).
 # Run in PowerShell, from the project folder:   .\scripts\smoke-test.ps1
+# Against the Azure VM (only the web address is open there):   .\scripts\smoke-test.ps1 -BaseUrl https://your-address.centralindia.cloudapp.azure.com
 # Every line prints PASS or FAIL. Demo logins come from the seed data (demo data only).
+
+param([string]$BaseUrl = "")
 
 $gateway = "http://localhost:8080"
 $web     = "http://localhost:5173"
+$remote  = $false
+if ($BaseUrl) {
+    # Remote: everything goes through the web address (it forwards /api to the gateway). The gateway, /internal, health and Mailpit are private.
+    $gateway = $BaseUrl.TrimEnd("/")
+    $web     = $gateway
+    $remote  = $true
+}
 $failed  = 0
 
 function Check($name, $ok, $detail) {
@@ -34,11 +44,13 @@ function Login($email) {
 }
 
 Write-Host "`n--- Gateway and security ---"
-$r = Call "GET" "$gateway/actuator/health" $null $null
-Check "gateway health is UP" ($r.Status -eq 200 -and $r.Body -match '"status":"UP"') "status $($r.Status)"
+if (-not $remote) {
+    $r = Call "GET" "$gateway/actuator/health" $null $null
+    Check "gateway health is UP" ($r.Status -eq 200 -and $r.Body -match '"status":"UP"') "status $($r.Status)"
 
-$r = Call "GET" "$gateway/internal/patients/1/contact" $null $null
-Check "/internal is never shown (404)" ($r.Status -eq 404) "status $($r.Status)"
+    $r = Call "GET" "$gateway/internal/patients/1/contact" $null $null
+    Check "/internal is never shown (404)" ($r.Status -eq 404) "status $($r.Status)"
+}
 
 $r = Call "GET" "$gateway/api/v1/prescriptions/upcoming" $null $null
 Check "no login gives 401" ($r.Status -eq 401) "status $($r.Status)"
@@ -74,8 +86,10 @@ $r = Call "GET" "$web/" $null $null
 Check "web app opens (nginx)" ($r.Status -eq 200 -and $r.Body -match "<div id=""root""") "status $($r.Status)"
 $r = Call "GET" "$web/api/v1/prescriptions/upcoming" $null $null
 Check "web app forwards /api to the gateway (401 from the gateway)" ($r.Status -eq 401) "status $($r.Status)"
-$r = Call "GET" "http://localhost:8025/" $null $null
-Check "Mailpit inbox opens" ($r.Status -eq 200) "status $($r.Status)"
+if (-not $remote) {
+    $r = Call "GET" "http://localhost:8025/" $null $null
+    Check "Mailpit inbox opens" ($r.Status -eq 200) "status $($r.Status)"
+}
 
 Write-Host ""
 if ($failed -eq 0) { Write-Host "All checks passed." -ForegroundColor Green }

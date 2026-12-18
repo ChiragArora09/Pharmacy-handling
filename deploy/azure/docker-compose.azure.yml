@@ -1,0 +1,88 @@
+# Added on top of docker-compose.yml and docker-compose.full.yml when running on the Azure VM:
+#   docker compose -f docker-compose.yml -f docker-compose.full.yml -f deploy/azure/docker-compose.azure.yml up -d --build
+# (deploy/azure/deploy.sh does this for you.)
+#
+# What changes on the VM:
+#   - Caddy is added and is the ONLY thing open to the internet (ports 80 and 443).
+#   - Every other published port is closed (the web app, gateway, MySQL, Kafka, Redis, Mailpit stay on the private network).
+#   - Everything restarts by itself after the VM is stopped and started again.
+#   - Kafka and MySQL are kept small so the whole system fits in 8 GB.
+#   - Kafka UI is not started (it is only a tool: add "--profile tools" to start it).
+#
+# Needs SITE_ADDRESS in the .env file (your address, for example refill-demo.centralindia.cloudapp.azure.com).
+
+services:
+  caddy:
+    image: caddy:2
+    container_name: refill-caddy
+    restart: unless-stopped
+    mem_limit: 64m
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    environment:
+      SITE_ADDRESS: ${SITE_ADDRESS:?Set SITE_ADDRESS in .env}
+    volumes:
+      - ./deploy/azure/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    depends_on:
+      web:
+        condition: service_healthy
+
+  web:
+    restart: unless-stopped
+    ports: !reset []
+
+  api-gateway:
+    restart: unless-stopped
+    ports: !reset []
+
+  patient-service:
+    restart: unless-stopped
+  prescription-service:
+    restart: unless-stopped
+  pharmacy-service:
+    restart: unless-stopped
+  refill-scheduler-service:
+    restart: unless-stopped
+  notification-service:
+    restart: unless-stopped
+  availability-service:
+    restart: unless-stopped
+
+  mysql:
+    restart: unless-stopped
+    ports: !reset []
+    mem_limit: 768m
+    command: ["--innodb-buffer-pool-size=256M", "--performance-schema=OFF", "--max-connections=100"]
+
+  kafka:
+    restart: unless-stopped
+    ports: !reset []
+    mem_limit: 768m
+    environment:
+      KAFKA_HEAP_OPTS: "-Xms256m -Xmx512m"
+
+  redis:
+    restart: unless-stopped
+    ports: !reset []
+    mem_limit: 128m
+
+  mailpit:
+    restart: unless-stopped
+    # Reachable only from the VM itself. From your PC: ssh -L 8025:localhost:8025 azureuser@your-address, then http://localhost:8025
+    ports: !override
+      - "127.0.0.1:8025:8025"
+    mem_limit: 128m
+
+  kafka-ui:
+    profiles: ["tools"]
+    # Same idea: ssh -L 8090:localhost:8090 ... (start it with: docker compose ... --profile tools up -d kafka-ui)
+    ports: !override
+      - "127.0.0.1:8090:8080"
+
+volumes:
+  caddy-data:
+  caddy-config:

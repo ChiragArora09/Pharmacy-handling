@@ -4,7 +4,7 @@
          xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
     <modelVersion>4.0.0</modelVersion>
 
-    <groupId>com.chirag</groupId>
+    <groupId>com.health</groupId>
     <artifactId>prescription-refill-system</artifactId>
     <version>1.0.0-SNAPSHOT</version>
     <packaging>pom</packaging>
@@ -58,13 +58,13 @@
             </dependency>
             <!-- Login token check and role rules, shared by every service. -->
             <dependency>
-                <groupId>com.chirag</groupId>
+                <groupId>com.health</groupId>
                 <artifactId>common-security</artifactId>
                 <version>${project.version}</version>
             </dependency>
             <!-- Topic names, the event envelope and the error handling for Kafka. Used by the four services that send or read events. -->
             <dependency>
-                <groupId>com.chirag</groupId>
+                <groupId>com.health</groupId>
                 <artifactId>common-events</artifactId>
                 <version>${project.version}</version>
             </dependency>

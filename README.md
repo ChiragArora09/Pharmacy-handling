@@ -4,7 +4,7 @@ A backend system that reminds patients when a prescription is due for a refill, 
 refill at their pharmacy, and tracks the fill from request to pickup. A planned search lets a traveller
 find nearby pharmacies that have a medicine in stock.
 
-Java 21, Spring Boot 3.3, MySQL 8, Flyway, JWT, Kafka and Redis (Docker), Mailpit for test email. Azure is planned (see Roadmap).
+Java 21, Spring Boot 3.3, MySQL 8, Flyway, JWT, Kafka and Redis (Docker), Mailpit for test email. Azure deployment: see `deploy/azure/`.
 All data is synthetic and Indian in flavour: Dolo 650, Glycomet, pharmacies in Mumbai, Delhi, Bengaluru,
 Chennai and Hyderabad.
 
@@ -117,6 +117,11 @@ The seven checks: one open fill under 100 simultaneous taps, the outbox (nothing
 a repeated "picked up" event, an older stock event arriving late, a wiped Redis rebuilt from Kafka,
 who may see which fill, and one reminder for a repeated scan.
 
+## Deploy to Azure
+
+One Linux VM runs the same Docker setup behind Caddy (free HTTPS). Scripts and compose file are in `deploy/azure/`;
+the full guide is `STEP-8B.md`. Only ports 80 and 443 are open to the internet.
+
 ## Roadmap
 
-- Azure deployment
+- Next: monitoring, backups and a custom domain

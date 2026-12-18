@@ -1,0 +1,6 @@
+# Caddy is the front door on the VM: it gets a free HTTPS certificate for the address and hands every request
+# to the web app's nginx, which serves the pages and forwards /api to the gateway.
+{$SITE_ADDRESS} {
+	encode gzip
+	reverse_proxy web:8080
+}
